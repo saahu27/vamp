@@ -1,7 +1,9 @@
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <iostream>
 #include <memory>
+#include <thread>
 
 // Keep assert() active even under Release/NDEBUG so these oracle tests fail loudly.
 #ifdef NDEBUG
@@ -32,6 +34,8 @@ struct CountingObserver
     std::size_t edge_attempts = 0;
     std::size_t edge_passed = 0;
     std::size_t edge_failed = 0;
+    std::size_t nn_queries = 0;
+    std::size_t nn_results = 0;
     std::size_t should_continue_polls = 0;
     std::size_t max_iterations = 0;
     bool stop = false;
@@ -79,6 +83,16 @@ struct CountingObserver
 
     void on_edge_validation_end(bool = false) const noexcept
     {
+    }
+
+    void on_nn_query_begin(std::size_t = 0) noexcept
+    {
+        ++nn_queries;
+    }
+
+    void on_nn_query_end(std::size_t result_count = 1) noexcept
+    {
+        nn_results += result_count;
     }
 
     void on_simplification_begin() const noexcept
@@ -141,6 +155,87 @@ struct CountingObserver
     }
 };
 
+struct TimingObserver
+{
+    mutable std::chrono::steady_clock::time_point edge_begin_tp{};
+    mutable std::chrono::steady_clock::time_point nn_begin_tp{};
+    mutable std::chrono::nanoseconds edge_span{0};
+    mutable std::chrono::nanoseconds nn_span{0};
+    mutable std::size_t edge_begins = 0;
+    mutable std::size_t edge_ends = 0;
+    mutable std::size_t edge_attempts = 0;
+    mutable std::size_t nn_begins = 0;
+    mutable std::size_t nn_ends = 0;
+    mutable std::size_t nn_result_total = 0;
+
+    void on_edge_validation_begin() const noexcept
+    {
+        edge_begin_tp = std::chrono::steady_clock::now();
+        ++edge_begins;
+    }
+
+    void on_edge_validation_end(bool = false) const noexcept
+    {
+        edge_span += std::chrono::steady_clock::now() - edge_begin_tp;
+        ++edge_ends;
+    }
+
+    void on_edge_validation_attempt() const noexcept
+    {
+        ++edge_attempts;
+    }
+
+    void on_edge_validation_passed() const noexcept
+    {
+    }
+
+    void on_edge_validation_failed() const noexcept
+    {
+    }
+
+    void on_nn_query_begin(std::size_t /*tree_size*/ = 0) const noexcept
+    {
+        nn_begin_tp = std::chrono::steady_clock::now();
+        ++nn_begins;
+    }
+
+    void on_nn_query_end(std::size_t result_count = 1) const noexcept
+    {
+        nn_span += std::chrono::steady_clock::now() - nn_begin_tp;
+        nn_result_total += result_count;
+        ++nn_ends;
+    }
+
+    void on_sampling_batch_begin(std::size_t = 0) const noexcept
+    {
+    }
+
+    void on_sampling_batch_end(std::size_t = 0) const noexcept
+    {
+    }
+
+    void on_sample_accepted() const noexcept
+    {
+    }
+
+    void on_sample_rejected() const noexcept
+    {
+    }
+
+    void on_recovery_begin() const noexcept
+    {
+    }
+
+    void on_recovery_end() const noexcept
+    {
+    }
+
+    [[nodiscard]] auto should_continue() const noexcept -> bool
+    {
+        return true;
+    }
+};
+
 static auto make_empty_env() -> EnvironmentVector
 {
     EnvironmentInput environment;
@@ -155,6 +250,18 @@ static auto make_blocked_env() -> EnvironmentVector
     environment.spheres.emplace_back(vamp::collision::factory::sphere::flat(0.F, 0.F, 1.F, 1.5F));
     environment.sort();
     return EnvironmentVector(environment);
+}
+
+static void test_null_observer_flags()
+{
+    static_assert(!vamp::planning::NullObserver::active);
+    static_assert(!vamp::planning::NullObserver::is_active);
+    static_assert(!vamp::planning::NullObserver::phase_timing_enabled);
+    static_assert(!vamp::planning::NullObserver::edge_records_enabled);
+    static_assert(!vamp::planning::detail::observer_is_active_v<vamp::planning::NullObserver>);
+    static_assert(vamp::planning::detail::observer_is_active_v<CountingObserver>);
+    static_assert(vamp::planning::detail::observer_is_active_v<TimingObserver>);
+    std::cout << "test_null_observer_flags: OK\n";
 }
 
 static void test_null_observer_default_unchanged()
@@ -212,21 +319,16 @@ static void test_custom_observer_callbacks_and_stop()
     // Stopped early — should not have burned the full iteration budget.
     assert(result.iterations <= observer.max_iterations + 1);
     std::cout << "test_custom_observer_callbacks_and_stop: OK "
-              << "(polls=" << observer.should_continue_polls
-              << ", batches=" << observer.sampling_batches
-              << ", edge_attempts=" << observer.edge_attempts
-              << ", accepted=" << observer.samples_accepted
-              << ", rejected=" << observer.samples_rejected << ")\n";
+              << "(polls=" << observer.should_continue_polls << ", batches=" << observer.sampling_batches
+              << ", edge_attempts=" << observer.edge_attempts << ", nn_queries=" << observer.nn_queries
+              << ", accepted=" << observer.samples_accepted << ", rejected=" << observer.samples_rejected
+              << ")\n";
 }
 
 static void test_immediate_stop()
 {
-    auto env = make_empty_env();
     auto rng = std::make_shared<vamp::rng::Halton<Robot>>();
 
-    // Force the planner past the trivial straight-line by using colliding start? 
-    // Instead place start==goal-distant with empty env: straight line succeeds at iter 0
-    // before the loop, so use a CountingObserver that stops and a problem that enters the loop.
     // Put a wall between start and goal.
     EnvironmentInput raw;
     raw.spheres.emplace_back(vamp::collision::factory::sphere::flat(0.F, 0.F, 1.F, 0.8F));
@@ -254,11 +356,104 @@ static void test_immediate_stop()
               << ", polls=" << observer.should_continue_polls << ")\n";
 }
 
+static void test_f3_edge_span_brackets_work()
+{
+    using namespace std::chrono_literals;
+
+    TimingObserver observer;
+    constexpr auto sleep_budget = 5ms;
+    constexpr auto overhead_tol = 3ms;
+
+    const auto wall_start = std::chrono::steady_clock::now();
+    const bool ok = vamp::planning::detail::observe_edge_validation(
+        observer,
+        [&]()
+        {
+            std::this_thread::sleep_for(sleep_budget);
+            return true;
+        });
+    const auto wall = std::chrono::steady_clock::now() - wall_start;
+
+    assert(ok);
+    assert(observer.edge_begins == 1);
+    assert(observer.edge_ends == 1);
+    assert(observer.edge_attempts == 1);
+    assert(observer.edge_span.count() > 0);
+    // Observed span must cover the sleeping work (within scheduler jitter).
+    assert(observer.edge_span + overhead_tol >= sleep_budget);
+    // And sit inside the external wall-clock bracket within a tight tolerance.
+    assert(observer.edge_span <= wall);
+    assert(wall - observer.edge_span <= overhead_tol);
+
+    std::cout << "test_f3_edge_span_brackets_work: OK "
+              << "(span_ns=" << observer.edge_span.count()
+              << ", wall_ns=" << std::chrono::duration_cast<std::chrono::nanoseconds>(wall).count() << ")\n";
+}
+
+static void test_f3_f4_rrtc_timing_and_nn_hooks()
+{
+    auto env = make_blocked_env();
+    auto rng = std::make_shared<vamp::rng::Halton<Robot>>();
+
+    Robot::Configuration start(std::array<float, 3>{-3.F, -3.F, 1.F});
+    Robot::Configuration goal(std::array<float, 3>{3.F, 3.F, 1.F});
+
+    vamp::planning::RRTCSettings settings;
+    settings.max_iterations = 200;
+    settings.max_samples = 200;
+    settings.range = 0.5F;
+    settings.dynamic_domain = false;
+
+    TimingObserver observer;
+    const auto wall_start = std::chrono::steady_clock::now();
+    auto result = RRTC::solve(start, goal, env, settings, rng, observer);
+    const auto wall = std::chrono::steady_clock::now() - wall_start;
+    (void)result;
+
+    assert(observer.edge_begins > 0);
+    assert(observer.edge_ends == observer.edge_begins);
+    assert(observer.edge_attempts == observer.edge_begins);
+    assert(observer.edge_span.count() > 0);
+    assert(observer.edge_span <= wall);
+
+    assert(observer.nn_begins > 0);
+    assert(observer.nn_ends == observer.nn_begins);
+    assert(observer.nn_result_total > 0);
+    assert(observer.nn_span.count() > 0);
+    assert(observer.nn_span <= wall);
+
+    std::cout << "test_f3_f4_rrtc_timing_and_nn_hooks: OK "
+              << "(edge_begins=" << observer.edge_begins << ", edge_span_ns=" << observer.edge_span.count()
+              << ", nn_begins=" << observer.nn_begins << ", nn_results=" << observer.nn_result_total
+              << ", nn_span_ns=" << observer.nn_span.count() << ")\n";
+}
+
+static void test_f4_null_observer_nn_noop()
+{
+    vamp::planning::NullObserver null_obs;
+    std::size_t calls = 0;
+    const auto value = vamp::planning::detail::observe_nn_query(
+        null_obs,
+        /*tree_size=*/3,
+        [&]()
+        {
+            ++calls;
+            return std::size_t{7};
+        });
+    assert(calls == 1);
+    assert(value == 7);
+    std::cout << "test_f4_null_observer_nn_noop: OK\n";
+}
+
 auto main() -> int
 {
+    test_null_observer_flags();
     test_null_observer_default_unchanged();
     test_custom_observer_callbacks_and_stop();
     test_immediate_stop();
+    test_f3_edge_span_brackets_work();
+    test_f3_f4_rrtc_timing_and_nn_hooks();
+    test_f4_null_observer_nn_noop();
     std::cout << "All observer tests passed.\n";
     return 0;
 }

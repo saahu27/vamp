@@ -5,6 +5,7 @@
 
 #include <vamp/collision/environment.hh>
 #include <vamp/planning/aox_nn.hh>
+#include <vamp/planning/observer.hh>
 #include <vamp/planning/phs.hh>
 #include <vamp/planning/plan.hh>
 #include <vamp/planning/simplify.hh>
@@ -58,7 +59,9 @@ namespace vamp::planning
         //* ------------------ ------ -------------------
         // Only need to check nodes that are closer than the root of the tree, since connecting to the
         // root will always be valid
-        inline auto find_nearest(NN *nn, const NNNode &root, const Configuration &c, float cost)
+        template <typename Observer = NullObserver>
+        inline auto
+        find_nearest(NN *nn, const NNNode &root, const Configuration &c, float cost, Observer &observer)
             -> std::pair<NNNode, float>
         {
             std::vector<NNNode> near_list;
@@ -67,7 +70,14 @@ namespace vamp::planning
             near_list.reserve(nn->size());
 
             auto temp_node = NNNode{0, cost, c};
-            nn->nearestR(temp_node, NNNode::distance(temp_node, root), near_list);
+            detail::observe_nn_query(
+                observer,
+                nn->size(),
+                [&]()
+                {
+                    nn->nearestR(temp_node, NNNode::distance(temp_node, root), near_list);
+                    return near_list.size();
+                });
 
             // Explicitly handle case where no neighbors are within r distance.
             if (near_list.empty())
@@ -90,6 +100,13 @@ namespace vamp::planning
             return {*new_nearest_node, new_nearest_distance};
         }
 
+        inline auto find_nearest(NN *nn, const NNNode &root, const Configuration &c, float cost)
+            -> std::pair<NNNode, float>
+        {
+            NullObserver observer{};
+            return find_nearest(nn, root, c, cost, observer);
+        }
+
         AOX_RRTC(std::size_t max_samples)
           : buffer(
                 std::unique_ptr<float, decltype(&free)>(
@@ -102,13 +119,15 @@ namespace vamp::planning
             costs.resize(max_samples);
         }
 
+        template <typename Observer = NullObserver>
         inline auto solve(
             const Configuration &start,
             const std::vector<Configuration> &goals,
             const collision::Environment<FloatVector<rake>> &environment,
             const AORRTCSettings &settings,
             const float max_cost,
-            typename RNG::Ptr rng) noexcept -> PlanningResult<Robot>
+            typename RNG::Ptr rng,
+            Observer &&observer = Observer{}) noexcept -> PlanningResult<Robot>
         {
             static constexpr std::size_t start_index = 0;
             const RRTCSettings &rrtc_settings = settings.rrtc;
@@ -138,7 +157,8 @@ namespace vamp::planning
             auto *tree_b = (rrtc_settings.start_tree_first) ? &start_tree : &goal_tree;
 
             // Search loop
-            while (iter++ < rrtc_settings.max_iterations and free_index < rrtc_settings.max_samples)
+            while (observer.should_continue() and iter++ < rrtc_settings.max_iterations and
+                   free_index < rrtc_settings.max_samples)
             {
                 float asize = tree_a->size();
                 float bsize = tree_b->size();
@@ -176,7 +196,9 @@ namespace vamp::planning
                 const float c_rand = (rng->dist.uniform_01() * c_range) + g_hat;
 
                 // Find nearest with asymmetric cost function
-                auto [nearest_node, nearest_distance] = find_nearest(tree_a, root_vert, temp, c_rand);
+                auto nearest_query = find_nearest(tree_a, root_vert, temp, c_rand, observer);
+                auto nearest_node = nearest_query.first;
+                const float nearest_distance = nearest_query.second;
                 if (rrtc_settings.dynamic_domain and radii[nearest_node.index] < nearest_distance)
                 {
                     continue;
@@ -188,11 +210,16 @@ namespace vamp::planning
                     (reach) ? nearest_vector : nearest_vector * (rrtc_settings.range / nearest_distance);
 
                 // Evaluate edge reaching towards sample
-                if (validate_vector<Robot, rake, resolution>(
-                        nearest_node.array,
-                        extension_vector,
-                        (reach) ? nearest_distance : rrtc_settings.range,
-                        environment))
+                if (detail::observe_edge_validation(
+                        observer,
+                        [&]()
+                        {
+                            return validate_vector<Robot, rake, resolution>(
+                                nearest_node.array,
+                                extension_vector,
+                                (reach) ? nearest_distance : rrtc_settings.range,
+                                environment);
+                        }))
                 {
                     const auto new_configuration = nearest_node.array + extension_vector;
 
@@ -210,8 +237,10 @@ namespace vamp::planning
                             const float c_range = std::max(new_cost - g_hat, 0.0F);
                             const float c_rand = (rng->dist.uniform_01() * c_range) + g_hat;
 
-                            auto [new_nearest_node, new_nearest_distance] =
-                                find_nearest(tree_a, root_vert, new_configuration, c_rand);
+                            auto resample_query =
+                                find_nearest(tree_a, root_vert, new_configuration, c_rand, observer);
+                            auto new_nearest_node = resample_query.first;
+                            const float new_nearest_distance = resample_query.second;
 
                             // If we have connected:
                             //      to the same parent
@@ -224,11 +253,16 @@ namespace vamp::planning
                                 break;
                             }
                             // Validate edge to newly found parent
-                            else if (validate_vector<Robot, rake, resolution>(
-                                         new_nearest_node.array,
-                                         new_configuration - new_nearest_node.array,
-                                         new_nearest_distance,
-                                         environment))
+                            else if (detail::observe_edge_validation(
+                                         observer,
+                                         [&]()
+                                         {
+                                             return validate_vector<Robot, rake, resolution>(
+                                                 new_nearest_node.array,
+                                                 new_configuration - new_nearest_node.array,
+                                                 new_nearest_distance,
+                                                 environment);
+                                         }))
                             {
                                 // Congratulations to the new parent
                                 nearest_node = new_nearest_node;
@@ -259,8 +293,10 @@ namespace vamp::planning
                     // through the current tree, must be lesser than our maximum path cost
                     // Therefore, our maximum allowable cost for a connection through the other tree is
                     // max_cost - vertex_cost
-                    const auto [other_nearest_node, other_nearest_distance] =
-                        find_nearest(tree_b, target_vert, new_configuration, max_cost - new_cost);
+                    const auto other_query =
+                        find_nearest(tree_b, target_vert, new_configuration, max_cost - new_cost, observer);
+                    const auto other_nearest_node = other_query.first;
+                    const float other_nearest_distance = other_query.second;
                     const auto other_nearest_vector = other_nearest_node.array - new_configuration;
 
                     // Just to be safe, make sure we've improved upon our best solution
@@ -277,8 +313,13 @@ namespace vamp::planning
                     std::size_t i_extension = 0;
                     auto prior = new_configuration;
                     for (; i_extension < n_extensions and
-                           validate_vector<Robot, rake, resolution>(
-                               prior, increment, increment_length, environment) and
+                           detail::observe_edge_validation(
+                               observer,
+                               [&]()
+                               {
+                                   return validate_vector<Robot, rake, resolution>(
+                                       prior, increment, increment_length, environment);
+                               }) and
                            free_index < rrtc_settings.max_samples;
                          ++i_extension)
                     {
@@ -362,22 +403,32 @@ namespace vamp::planning
         using AOX_RRTC = typename vamp::planning::AOX_RRTC<Robot, rake, resolution>;
         using RRTC = typename vamp::planning::RRTC<Robot, rake, resolution>;
 
+        template <typename Observer = NullObserver>
         inline static auto solve(
             const Configuration &start,
             const Configuration &goal,
             const collision::Environment<FloatVector<rake>> &environment,
             const AORRTCSettings &settings,
-            typename RNG::Ptr rng) noexcept -> PlanningResult<Robot>
+            typename RNG::Ptr rng,
+            Observer &&observer = Observer{}) noexcept -> PlanningResult<Robot>
         {
-            return solve(start, std::vector<Configuration>{goal}, environment, settings, rng);
+            return solve(
+                start,
+                std::vector<Configuration>{goal},
+                environment,
+                settings,
+                rng,
+                std::forward<Observer>(observer));
         }
 
+        template <typename Observer = NullObserver>
         inline static auto solve(
             const Configuration &start,
             const std::vector<Configuration> &goals,
             const collision::Environment<FloatVector<rake>> &environment,
             const AORRTCSettings &settings_in,
-            typename RNG::Ptr rng) noexcept -> PlanningResult<Robot>
+            typename RNG::Ptr rng,
+            Observer &&observer = Observer{}) noexcept -> PlanningResult<Robot>
         {
             auto start_time = std::chrono::steady_clock::now();
 
@@ -398,14 +449,15 @@ namespace vamp::planning
             do
             {
                 // Find an initial solution
-                result = RRTC::solve(start, goals, environment, rrtc_settings, rng);
+                result = RRTC::solve(start, goals, environment, rrtc_settings, rng, observer);
                 iters += result.iterations;
-            } while (result.path.empty() and iters < settings.max_iterations);
+            } while (result.path.empty() and iters < settings.max_iterations and observer.should_continue());
 
             // Simplify solution if enabled
             if (settings.simplify_intermediate and not result.path.empty())
             {
-                result = simplify<Robot, rake, resolution>(result.path, environment, settings.simplify, rng);
+                result = simplify<Robot, rake, resolution>(
+                    result.path, environment, settings.simplify, rng, observer);
             }
 
             result.nanoseconds = vamp::utils::get_elapsed_nanoseconds(start_time);
@@ -437,7 +489,8 @@ namespace vamp::planning
 
             // If we get close to straight line, just call it.
             // Also handles numerical issues with PHS when too close to straight line...
-            while (iters < max_iterations and (best_path_cost - best_possible_cost) > 1e-8)
+            while (observer.should_continue() and iters < max_iterations and
+                   (best_path_cost - best_possible_cost) > 1e-8)
             {
                 // Update internal maximum iterations
                 rrtc_settings.max_iterations =
@@ -449,11 +502,13 @@ namespace vamp::planning
                     // If there is a single goal, sample with PHS
                     if (settings.use_phs and goals.size() == 1)
                     {
-                        result = instance.solve(start, goals, environment, settings, best_path_cost, phs_rng);
+                        result = instance.solve(
+                            start, goals, environment, settings, best_path_cost, phs_rng, observer);
                     }
                     else
                     {
-                        result = instance.solve(start, goals, environment, settings, best_path_cost, rng);
+                        result = instance.solve(
+                            start, goals, environment, settings, best_path_cost, rng, observer);
                     }
                 }
                 // If anytime, use Anytime RRTC
@@ -461,11 +516,11 @@ namespace vamp::planning
                 {
                     if (settings.use_phs and goals.size() == 1)
                     {
-                        result = RRTC::solve(start, goals, environment, rrtc_settings, phs_rng);
+                        result = RRTC::solve(start, goals, environment, rrtc_settings, phs_rng, observer);
                     }
                     else
                     {
-                        result = RRTC::solve(start, goals, environment, rrtc_settings, rng);
+                        result = RRTC::solve(start, goals, environment, rrtc_settings, rng, observer);
                     }
                 }
 
@@ -478,7 +533,7 @@ namespace vamp::planning
                     if (settings.simplify_intermediate)
                     {
                         result = simplify<Robot, rake, resolution>(
-                            result.path, environment, settings.simplify, rng);
+                            result.path, environment, settings.simplify, rng, observer);
                     }
 
                     // To be safe, ensure new path is actually a better solution

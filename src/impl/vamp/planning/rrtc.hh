@@ -71,7 +71,8 @@ namespace vamp::planning
             for (const auto &goal : goals)
             {
                 const bool valid = detail::observe_edge_validation(
-                    observer, validate_motion<Robot, rake, resolution>(start, goal, environment));
+                    observer,
+                    [&]() { return validate_motion<Robot, rake, resolution>(start, goal, environment); });
                 if (valid)
                 {
                     result.path.emplace_back(start);
@@ -126,7 +127,10 @@ namespace vamp::planning
                 typename Robot::ConfigurationBuffer temp_array;
                 temp.to_array(temp_array.data());
 
-                const auto nearest = tree_a->nearest(NNFloatArray<dimension>{temp_array.data()});
+                const auto nearest = detail::observe_nn_query(
+                    observer,
+                    tree_a->size(),
+                    [&]() { return tree_a->nearest(NNFloatArray<dimension>{temp_array.data()}); });
                 if (not nearest)
                 {
                     observer.on_sample_rejected();
@@ -134,7 +138,9 @@ namespace vamp::planning
                     continue;
                 }
 
-                const auto &[nearest_node, nearest_distance] = *nearest;
+                // Copy out of the structured binding so C++17 lambdas can capture by value/ref.
+                const auto nearest_node = nearest->first;
+                const float nearest_distance = nearest->second;
                 const auto nearest_radius = radii[nearest_node.index];
 
                 if (settings.dynamic_domain and nearest_radius < nearest_distance)
@@ -154,11 +160,14 @@ namespace vamp::planning
 
                 const bool extension_valid = detail::observe_edge_validation(
                     observer,
-                    validate_vector<Robot, rake, resolution>(
-                        nearest_configuration,
-                        extension_vector,
-                        (reach) ? nearest_distance : settings.range,
-                        environment));
+                    [&]()
+                    {
+                        return validate_vector<Robot, rake, resolution>(
+                            nearest_configuration,
+                            extension_vector,
+                            (reach) ? nearest_distance : settings.range,
+                            environment);
+                    });
 
                 if (extension_valid)
                 {
@@ -181,14 +190,17 @@ namespace vamp::planning
                     }
 
                     // Extend to goal tree
-                    const auto other_nearest =
-                        tree_b->nearest(NNFloatArray<dimension>{new_configuration_index});
+                    const auto other_nearest = detail::observe_nn_query(
+                        observer,
+                        tree_b->size(),
+                        [&]() { return tree_b->nearest(NNFloatArray<dimension>{new_configuration_index}); });
                     if (not other_nearest)
                     {
                         continue;
                     }
 
-                    const auto &[other_nearest_node, other_nearest_distance] = *other_nearest;
+                    const auto other_nearest_node = other_nearest->first;
+                    const float other_nearest_distance = other_nearest->second;
                     const auto other_nearest_configuration = other_nearest_node.as_vector();
                     auto other_nearest_vector = other_nearest_configuration - new_configuration;
 
@@ -202,8 +214,11 @@ namespace vamp::planning
                     {
                         const bool step_valid = detail::observe_edge_validation(
                             observer,
-                            validate_vector<Robot, rake, resolution>(
-                                prior, increment, increment_length, environment));
+                            [&]()
+                            {
+                                return validate_vector<Robot, rake, resolution>(
+                                    prior, increment, increment_length, environment);
+                            });
                         if (not step_valid)
                         {
                             break;

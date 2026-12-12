@@ -12,11 +12,12 @@
 
 namespace vamp::planning
 {
-    template <typename Robot, std::size_t rake, std::size_t resolution>
+    template <typename Robot, std::size_t rake, std::size_t resolution, typename Observer = NullObserver>
     inline static auto smooth_bspline(
         Path<Robot> &path,
         const collision::Environment<FloatVector<rake>> &environment,
-        const BSplineSettings &settings) -> bool
+        const BSplineSettings &settings,
+        Observer &observer) -> bool
     {
         if (path.size() < 3)
         {
@@ -36,8 +37,20 @@ namespace vamp::planning
                 const auto midpoint = temp_1.interpolate(temp_2, 0.5);
 
                 if (path[index].distance(midpoint) > settings.min_change and
-                    validate_motion<Robot, rake, resolution>(path[index - 1], midpoint, environment) and
-                    validate_motion<Robot, rake, resolution>(midpoint, path[index + 1], environment))
+                    detail::observe_edge_validation(
+                        observer,
+                        [&]()
+                        {
+                            return validate_motion<Robot, rake, resolution>(
+                                path[index - 1], midpoint, environment);
+                        }) and
+                    detail::observe_edge_validation(
+                        observer,
+                        [&]()
+                        {
+                            return validate_motion<Robot, rake, resolution>(
+                                midpoint, path[index + 1], environment);
+                        }))
                 {
                     path[index] = midpoint;
                     changed |= (updated = true);
@@ -54,11 +67,22 @@ namespace vamp::planning
     }
 
     template <typename Robot, std::size_t rake, std::size_t resolution>
+    inline static auto smooth_bspline(
+        Path<Robot> &path,
+        const collision::Environment<FloatVector<rake>> &environment,
+        const BSplineSettings &settings) -> bool
+    {
+        NullObserver observer{};
+        return smooth_bspline<Robot, rake, resolution>(path, environment, settings, observer);
+    }
+
+    template <typename Robot, std::size_t rake, std::size_t resolution, typename Observer = NullObserver>
     inline static auto reduce_path_vertices(
         Path<Robot> &path,
         const collision::Environment<FloatVector<rake>> &environment,
         const ReduceSettings &settings,
-        const typename vamp::rng::RNG<Robot>::Ptr rng) -> bool
+        const typename vamp::rng::RNG<Robot>::Ptr rng,
+        Observer &observer) -> bool
     {
         if (path.size() < 3)
         {
@@ -102,7 +126,13 @@ namespace vamp::planning
                 std::swap(point_0, point_1);
             }
 
-            if (validate_motion<Robot, rake, resolution>(path[point_0], path[point_1], environment))
+            if (detail::observe_edge_validation(
+                    observer,
+                    [&]()
+                    {
+                        return validate_motion<Robot, rake, resolution>(
+                            path[point_0], path[point_1], environment);
+                    }))
             {
                 path.erase(path.begin() + point_0 + 1, path.begin() + point_1);
                 no_change = 0;
@@ -114,10 +144,22 @@ namespace vamp::planning
     }
 
     template <typename Robot, std::size_t rake, std::size_t resolution>
+    inline static auto reduce_path_vertices(
+        Path<Robot> &path,
+        const collision::Environment<FloatVector<rake>> &environment,
+        const ReduceSettings &settings,
+        const typename vamp::rng::RNG<Robot>::Ptr rng) -> bool
+    {
+        NullObserver observer{};
+        return reduce_path_vertices<Robot, rake, resolution>(path, environment, settings, rng, observer);
+    }
+
+    template <typename Robot, std::size_t rake, std::size_t resolution, typename Observer = NullObserver>
     inline static auto shortcut_path(
         Path<Robot> &path,
         const collision::Environment<FloatVector<rake>> &environment,
-        const ShortcutSettings & /*settings*/) -> bool
+        const ShortcutSettings &settings,
+        Observer &observer) -> bool
     {
         if (path.size() < 3)
         {
@@ -129,7 +171,10 @@ namespace vamp::planning
         {
             for (auto j = path.size() - 1; j > i + 1; --j)
             {
-                if (validate_motion<Robot, rake, resolution>(path[i], path[j], environment))
+                if (detail::observe_edge_validation(
+                        observer,
+                        [&]()
+                        { return validate_motion<Robot, rake, resolution>(path[i], path[j], environment); }))
                 {
                     path.erase(path.begin() + i + 1, path.begin() + j);
                     result = true;
@@ -138,15 +183,27 @@ namespace vamp::planning
             }
         }
 
+        (void)settings;
         return result;
     }
 
     template <typename Robot, std::size_t rake, std::size_t resolution>
+    inline static auto shortcut_path(
+        Path<Robot> &path,
+        const collision::Environment<FloatVector<rake>> &environment,
+        const ShortcutSettings &settings) -> bool
+    {
+        NullObserver observer{};
+        return shortcut_path<Robot, rake, resolution>(path, environment, settings, observer);
+    }
+
+    template <typename Robot, std::size_t rake, std::size_t resolution, typename Observer = NullObserver>
     inline static auto perturb_path(
         Path<Robot> &path,
         const collision::Environment<FloatVector<rake>> &environment,
         const PerturbSettings &settings,
-        const typename vamp::rng::RNG<Robot>::Ptr rng) -> bool
+        const typename vamp::rng::RNG<Robot>::Ptr rng,
+        Observer &observer) -> bool
     {
         if (path.size() < 3)
         {
@@ -176,8 +233,20 @@ namespace vamp::planning
                 float new_cost = new_state.distance(before_state) + new_state.distance(after_state);
 
                 if (new_cost < old_cost and
-                    validate_motion<Robot, rake, resolution>(before_state, new_state, environment) and
-                    validate_motion<Robot, rake, resolution>(after_state, new_state, environment))
+                    detail::observe_edge_validation(
+                        observer,
+                        [&]()
+                        {
+                            return validate_motion<Robot, rake, resolution>(
+                                before_state, new_state, environment);
+                        }) and
+                    detail::observe_edge_validation(
+                        observer,
+                        [&]()
+                        {
+                            return validate_motion<Robot, rake, resolution>(
+                                after_state, new_state, environment);
+                        }))
                 {
                     no_change = 0;
                     changed = true;
@@ -188,6 +257,17 @@ namespace vamp::planning
         }
 
         return changed;
+    }
+
+    template <typename Robot, std::size_t rake, std::size_t resolution>
+    inline static auto perturb_path(
+        Path<Robot> &path,
+        const collision::Environment<FloatVector<rake>> &environment,
+        const PerturbSettings &settings,
+        const typename vamp::rng::RNG<Robot>::Ptr rng) -> bool
+    {
+        NullObserver observer{};
+        return perturb_path<Robot, rake, resolution>(path, environment, settings, rng, observer);
     }
 
     template <typename Robot, std::size_t rake, std::size_t resolution, typename Observer = NullObserver>
@@ -203,17 +283,26 @@ namespace vamp::planning
         PlanningResult<Robot> result;
         observer.on_simplification_begin();
 
-        const auto bspline = [&result, &environment, settings]()
-        { return smooth_bspline<Robot, rake, resolution>(result.path, environment, settings.bspline); };
-        const auto reduce = [&result, &environment, settings, rng]()
+        const auto bspline = [&result, &environment, &observer, settings]()
+        {
+            return smooth_bspline<Robot, rake, resolution>(
+                result.path, environment, settings.bspline, observer);
+        };
+        const auto reduce = [&result, &environment, &observer, settings, rng]()
         {
             return reduce_path_vertices<Robot, rake, resolution>(
-                result.path, environment, settings.reduce, rng);
+                result.path, environment, settings.reduce, rng, observer);
         };
-        const auto shortcut = [&result, &environment, settings]()
-        { return shortcut_path<Robot, rake, resolution>(result.path, environment, settings.shortcut); };
-        const auto perturb = [&result, &environment, settings, rng]()
-        { return perturb_path<Robot, rake, resolution>(result.path, environment, settings.perturb, rng); };
+        const auto shortcut = [&result, &environment, &observer, settings]()
+        {
+            return shortcut_path<Robot, rake, resolution>(
+                result.path, environment, settings.shortcut, observer);
+        };
+        const auto perturb = [&result, &environment, &observer, settings, rng]()
+        {
+            return perturb_path<Robot, rake, resolution>(
+                result.path, environment, settings.perturb, rng, observer);
+        };
 
         const std::map<SimplifyRoutine, std::function<bool()>> operations = {
             {BSPLINE, bspline},
@@ -223,8 +312,15 @@ namespace vamp::planning
         };
 
         // Check if straight line is valid
-        if (path.size() == 2 or (path.size() > 2 and validate_motion<Robot, rake, resolution>(
-                                                         path.front(), path.back(), environment)))
+        const bool direct_valid =
+            path.size() == 2 or (path.size() > 2 and detail::observe_edge_validation(
+                                                         observer,
+                                                         [&]()
+                                                         {
+                                                             return validate_motion<Robot, rake, resolution>(
+                                                                 path.front(), path.back(), environment);
+                                                         }));
+        if (direct_valid)
         {
             result.path.emplace_back(path.front());
             result.path.emplace_back(path.back());

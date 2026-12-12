@@ -34,6 +34,7 @@
 
 #include <vamp/collision/environment.hh>
 #include <vamp/planning/nn.hh>
+#include <vamp/planning/observer.hh>
 #include <vamp/planning/phs.hh>
 #include <vamp/planning/plan.hh>
 #include <vamp/planning/roadmap.hh>
@@ -54,22 +55,32 @@ namespace vamp::planning
         using NNNodeType = NNNode<dimension>;
         using NNTree = NN<dimension>;
 
+        template <typename Observer = NullObserver>
         inline static auto solve(
             const Configuration &start,
             const Configuration &goal,
             const collision::Environment<FloatVector<rake>> &environment,
             const GRRTStarSettings &settings,
-            typename RNG::Ptr rng) noexcept -> PlanningResult<Robot>
+            typename RNG::Ptr rng,
+            Observer &&observer = Observer{}) noexcept -> PlanningResult<Robot>
         {
-            return solve(start, std::vector<Configuration>{goal}, environment, settings, rng);
+            return solve(
+                start,
+                std::vector<Configuration>{goal},
+                environment,
+                settings,
+                rng,
+                std::forward<Observer>(observer));
         }
 
+        template <typename Observer = NullObserver>
         inline static auto solve(
             const Configuration &start,
             const std::vector<Configuration> &goals,
             const collision::Environment<FloatVector<rake>> &environment,
             const GRRTStarSettings &settings,
-            typename RNG::Ptr rng) noexcept -> PlanningResult<Robot>
+            typename RNG::Ptr rng,
+            Observer &&observer = Observer{}) noexcept -> PlanningResult<Robot>
         {
             PlanningResult<Robot> result;
 
@@ -82,7 +93,13 @@ namespace vamp::planning
                     goals.cbegin(),
                     goals.cend(),
                     [&start](const auto &a, const auto &b) { return start.distance(a) < start.distance(b); });
-                if (validate_motion<Robot, rake, resolution>(start, *nearest_goal, environment))
+                if (detail::observe_edge_validation(
+                        observer,
+                        [&]()
+                        {
+                            return validate_motion<Robot, rake, resolution>(
+                                start, *nearest_goal, environment);
+                        }))
                 {
                     result.path.emplace_back(start);
                     result.path.emplace_back(*nearest_goal);
@@ -403,7 +420,8 @@ namespace vamp::planning
             std::vector<std::pair<NNNodeType, float>> candidates;
             candidates.reserve(settings.max_k_neighbors);
 
-            while (iter++ < settings.max_iterations and free_index < settings.max_samples)
+            while (observer.should_continue() and iter++ < settings.max_iterations and
+                   free_index < settings.max_samples)
             {
                 // Balanced bidirectional tree swapping
                 float asize = static_cast<float>(tree_a->size());
@@ -444,13 +462,17 @@ namespace vamp::planning
                 typename Robot::ConfigurationBuffer temp_array;
                 temp.to_array(temp_array.data());
 
-                auto nearest_result = tree_a->nearest(NNFloatArray<dimension>{temp_array.data()});
+                auto nearest_result = detail::observe_nn_query(
+                    observer,
+                    tree_a->size(),
+                    [&]() { return tree_a->nearest(NNFloatArray<dimension>{temp_array.data()}); });
                 if (not nearest_result)
                 {
                     continue;
                 }
 
-                const auto &[nearest_node, nearest_distance] = *nearest_result;
+                const auto nearest_node = nearest_result->first;
+                const float nearest_distance = nearest_result->second;
 
                 // Dynamic domain check
                 if (settings.dynamic_domain and radii[nearest_node.index] < nearest_distance)
@@ -495,8 +517,13 @@ namespace vamp::planning
                 }
 
                 // Validate extension edge (collision check)
-                if (not validate_vector<Robot, rake, resolution>(
-                        nearest_configuration, extension_vector, extension_distance, environment))
+                if (not detail::observe_edge_validation(
+                        observer,
+                        [&]()
+                        {
+                            return validate_vector<Robot, rake, resolution>(
+                                nearest_configuration, extension_vector, extension_distance, environment);
+                        }))
                 {
                     if (settings.dynamic_domain)
                     {
@@ -531,20 +558,28 @@ namespace vamp::planning
 
                     // Query neighbors using nigh KD-tree (returns sorted by distance)
                     neighbors.clear();
-                    if (settings.use_k_nearest)
-                    {
-                        std::size_t k = std::min(
-                            static_cast<std::size_t>(std::ceil(k_rrt_star * std::log(card))),
-                            settings.max_k_neighbors);
-                        tree_a->nearest(neighbors, new_key, k);
-                    }
-                    else
-                    {
-                        float r = static_cast<float>(std::min(
-                            static_cast<double>(settings.range),
-                            r_rrt_star * std::pow(std::log(card) / card, inverse_dim)));
-                        tree_a->nearest(neighbors, new_key, std::numeric_limits<std::size_t>::max(), r);
-                    }
+                    detail::observe_nn_query(
+                        observer,
+                        tree_a->size(),
+                        [&]()
+                        {
+                            if (settings.use_k_nearest)
+                            {
+                                std::size_t k = std::min(
+                                    static_cast<std::size_t>(std::ceil(k_rrt_star * std::log(card))),
+                                    settings.max_k_neighbors);
+                                tree_a->nearest(neighbors, new_key, k);
+                            }
+                            else
+                            {
+                                float r = static_cast<float>(std::min(
+                                    static_cast<double>(settings.range),
+                                    r_rrt_star * std::pow(std::log(card) / card, inverse_dim)));
+                                tree_a->nearest(
+                                    neighbors, new_key, std::numeric_limits<std::size_t>::max(), r);
+                            }
+                            return neighbors.size();
+                        });
 
                     if (settings.delay_cc)
                     {
@@ -564,8 +599,10 @@ namespace vamp::planning
                             [&](const auto &a, const auto &b)
                             { return costs[a.first.index] + a.second < costs[b.first.index] + b.second; });
 
-                        for (const auto &[nbr_node, nbr_dist] : candidates)
+                        for (const auto &candidate : candidates)
                         {
+                            const auto &nbr_node = candidate.first;
+                            const float nbr_dist = candidate.second;
                             float candidate_cost = costs[nbr_node.index] + nbr_dist;
                             if (candidate_cost >= new_cost)
                             {
@@ -575,8 +612,13 @@ namespace vamp::planning
                             if (settings.use_k_nearest or nbr_dist < settings.range)
                             {
                                 const auto nbr_config = nbr_node.as_vector();
-                                if (validate_motion<Robot, rake, resolution>(
-                                        nbr_config, new_configuration, environment))
+                                if (detail::observe_edge_validation(
+                                        observer,
+                                        [&]()
+                                        {
+                                            return validate_motion<Robot, rake, resolution>(
+                                                nbr_config, new_configuration, environment);
+                                        }))
                                 {
                                     new_cost = candidate_cost;
                                     best_parent = nbr_node.index;
@@ -587,14 +629,21 @@ namespace vamp::planning
                     }
                     else
                     {
-                        for (const auto &[nbr_node, nbr_dist] : neighbors)
+                        for (const auto &neighbor_entry : neighbors)
                         {
+                            const auto &nbr_node = neighbor_entry.first;
+                            const float nbr_dist = neighbor_entry.second;
                             float candidate_cost = costs[nbr_node.index] + nbr_dist;
                             if (candidate_cost < new_cost)
                             {
                                 const auto nbr_config = nbr_node.as_vector();
-                                if (validate_motion<Robot, rake, resolution>(
-                                        nbr_config, new_configuration, environment))
+                                if (detail::observe_edge_validation(
+                                        observer,
+                                        [&]()
+                                        {
+                                            return validate_motion<Robot, rake, resolution>(
+                                                nbr_config, new_configuration, environment);
+                                        }))
                                 {
                                     new_cost = candidate_cost;
                                     best_parent = nbr_node.index;
@@ -624,8 +673,10 @@ namespace vamp::planning
                 bool rewired = false;
                 if (do_rewire)
                 {
-                    for (const auto &[nbr_node, nbr_dist] : neighbors)
+                    for (const auto &neighbor_entry : neighbors)
                     {
+                        const auto &nbr_node = neighbor_entry.first;
+                        const float nbr_dist = neighbor_entry.second;
                         if (nbr_node.index == best_parent)
                         {
                             continue;
@@ -637,8 +688,13 @@ namespace vamp::planning
                             bool motion_valid;
                             if (settings.use_k_nearest or nbr_dist < settings.range)
                             {
-                                motion_valid = validate_motion<Robot, rake, resolution>(
-                                    new_configuration, nbr_node.as_vector(), environment);
+                                motion_valid = detail::observe_edge_validation(
+                                    observer,
+                                    [&]()
+                                    {
+                                        return validate_motion<Robot, rake, resolution>(
+                                            new_configuration, nbr_node.as_vector(), environment);
+                                    });
                             }
                             else
                             {
@@ -686,13 +742,17 @@ namespace vamp::planning
                     continue;
                 }
 
-                auto other_result = tree_b->nearest(NNFloatArray<dimension>{new_config_ptr});
+                auto other_result = detail::observe_nn_query(
+                    observer,
+                    tree_b->size(),
+                    [&]() { return tree_b->nearest(NNFloatArray<dimension>{new_config_ptr}); });
                 if (not other_result)
                 {
                     continue;
                 }
 
-                const auto &[other_nearest_node, other_nearest_distance] = *other_result;
+                const auto other_nearest_node = other_result->first;
+                const float other_nearest_distance = other_result->second;
 
                 // Check if connection would improve best solution
                 float connection_cost = new_cost + other_nearest_distance + costs[other_nearest_node.index];
@@ -714,8 +774,13 @@ namespace vamp::planning
                 std::size_t i_extension = 0;
                 auto prior = new_configuration;
                 for (; i_extension < n_extensions and
-                       validate_vector<Robot, rake, resolution>(
-                           prior, increment, increment_length, environment) and
+                       detail::observe_edge_validation(
+                           observer,
+                           [&]()
+                           {
+                               return validate_vector<Robot, rake, resolution>(
+                                   prior, increment, increment_length, environment);
+                           }) and
                        free_index < settings.max_samples;
                      ++i_extension)
                 {
