@@ -193,9 +193,7 @@ namespace vamp::planning
                     const auto other_nearest = detail::observe_nn_query(
                         observer,
                         tree_b->size(),
-                        [&]() {
-                            return tree_b->nearest(NNFloatArray<dimension>{new_configuration_index});
-                        });
+                        [&]() { return tree_b->nearest(NNFloatArray<dimension>{new_configuration_index}); });
                     if (not other_nearest)
                     {
                         continue;

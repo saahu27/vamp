@@ -133,7 +133,7 @@ namespace vamp::planning
 
         template <typename Result>
         struct has_optional_value<Result, std::void_t<decltype(std::declval<const Result &>().has_value())>>
-            : std::true_type
+          : std::true_type
         {
         };
 
@@ -144,7 +144,7 @@ namespace vamp::planning
 
         template <typename Result>
         struct has_size_method<Result, std::void_t<decltype(std::declval<const Result &>().size())>>
-            : std::true_type
+          : std::true_type
         {
         };
 
@@ -177,7 +177,7 @@ namespace vamp::planning
 
         template <typename Obs>
         struct phase_timing_enabled_flag<Obs, std::void_t<decltype(Obs::phase_timing_enabled)>>
-            : std::bool_constant<Obs::phase_timing_enabled>
+          : std::bool_constant<Obs::phase_timing_enabled>
         {
         };
     }  // namespace detail
@@ -318,7 +318,7 @@ namespace vamp::planning
 
     template <class Obs>
     struct observer_cooperative_stop<Obs, std::void_t<decltype(Obs::cooperative_stop)>>
-        : std::bool_constant<Obs::cooperative_stop>
+      : std::bool_constant<Obs::cooperative_stop>
     {
     };
 
@@ -353,7 +353,7 @@ namespace vamp::planning
         PhaseScope(const PhaseScope &) = delete;
         auto operator=(const PhaseScope &) -> PhaseScope & = delete;
 
-      private:
+    private:
         Observer &obs_;
         std::uint64_t start_ticks_;
     };
@@ -366,8 +366,9 @@ namespace vamp::planning
          * Inactive observers (`NullObserver`) compile to a direct `work()` call.
          */
         template <typename Observer, typename Work>
-        inline constexpr auto observe_edge_validation(Observer &observer, Work &&work) noexcept(
-            noexcept(std::declval<Work &&>()())) -> bool
+        inline constexpr auto
+        observe_edge_validation(Observer &observer, Work &&work) noexcept(noexcept(std::declval<Work &&>()()))
+            -> bool
         {
             if constexpr (!observer_is_active_v<Observer>)
             {

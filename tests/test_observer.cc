@@ -319,12 +319,10 @@ static void test_custom_observer_callbacks_and_stop()
     // Stopped early — should not have burned the full iteration budget.
     assert(result.iterations <= observer.max_iterations + 1);
     std::cout << "test_custom_observer_callbacks_and_stop: OK "
-              << "(polls=" << observer.should_continue_polls
-              << ", batches=" << observer.sampling_batches
-              << ", edge_attempts=" << observer.edge_attempts
-              << ", nn_queries=" << observer.nn_queries
-              << ", accepted=" << observer.samples_accepted
-              << ", rejected=" << observer.samples_rejected << ")\n";
+              << "(polls=" << observer.should_continue_polls << ", batches=" << observer.sampling_batches
+              << ", edge_attempts=" << observer.edge_attempts << ", nn_queries=" << observer.nn_queries
+              << ", accepted=" << observer.samples_accepted << ", rejected=" << observer.samples_rejected
+              << ")\n";
 }
 
 static void test_immediate_stop()
@@ -389,8 +387,7 @@ static void test_f3_edge_span_brackets_work()
 
     std::cout << "test_f3_edge_span_brackets_work: OK "
               << "(span_ns=" << observer.edge_span.count()
-              << ", wall_ns=" << std::chrono::duration_cast<std::chrono::nanoseconds>(wall).count()
-              << ")\n";
+              << ", wall_ns=" << std::chrono::duration_cast<std::chrono::nanoseconds>(wall).count() << ")\n";
 }
 
 static void test_f3_f4_rrtc_timing_and_nn_hooks()
@@ -426,10 +423,8 @@ static void test_f3_f4_rrtc_timing_and_nn_hooks()
     assert(observer.nn_span <= wall);
 
     std::cout << "test_f3_f4_rrtc_timing_and_nn_hooks: OK "
-              << "(edge_begins=" << observer.edge_begins
-              << ", edge_span_ns=" << observer.edge_span.count()
-              << ", nn_begins=" << observer.nn_begins
-              << ", nn_results=" << observer.nn_result_total
+              << "(edge_begins=" << observer.edge_begins << ", edge_span_ns=" << observer.edge_span.count()
+              << ", nn_begins=" << observer.nn_begins << ", nn_results=" << observer.nn_result_total
               << ", nn_span_ns=" << observer.nn_span.count() << ")\n";
 }
 

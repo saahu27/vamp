@@ -128,7 +128,8 @@ namespace vamp::planning
 
             if (detail::observe_edge_validation(
                     observer,
-                    [&]() {
+                    [&]()
+                    {
                         return validate_motion<Robot, rake, resolution>(
                             path[point_0], path[point_1], environment);
                     }))
@@ -172,9 +173,8 @@ namespace vamp::planning
             {
                 if (detail::observe_edge_validation(
                         observer,
-                        [&]() {
-                            return validate_motion<Robot, rake, resolution>(path[i], path[j], environment);
-                        }))
+                        [&]()
+                        { return validate_motion<Robot, rake, resolution>(path[i], path[j], environment); }))
                 {
                     path.erase(path.begin() + i + 1, path.begin() + j);
                     result = true;
@@ -235,13 +235,15 @@ namespace vamp::planning
                 if (new_cost < old_cost and
                     detail::observe_edge_validation(
                         observer,
-                        [&]() {
+                        [&]()
+                        {
                             return validate_motion<Robot, rake, resolution>(
                                 before_state, new_state, environment);
                         }) and
                     detail::observe_edge_validation(
                         observer,
-                        [&]() {
+                        [&]()
+                        {
                             return validate_motion<Robot, rake, resolution>(
                                 after_state, new_state, environment);
                         }))
@@ -311,14 +313,13 @@ namespace vamp::planning
 
         // Check if straight line is valid
         const bool direct_valid =
-            path.size() == 2 or
-            (path.size() > 2 and detail::observe_edge_validation(
-                                     observer,
-                                     [&]()
-                                     {
-                                         return validate_motion<Robot, rake, resolution>(
-                                             path.front(), path.back(), environment);
-                                     }));
+            path.size() == 2 or (path.size() > 2 and detail::observe_edge_validation(
+                                                         observer,
+                                                         [&]()
+                                                         {
+                                                             return validate_motion<Robot, rake, resolution>(
+                                                                 path.front(), path.back(), environment);
+                                                         }));
         if (direct_valid)
         {
             result.path.emplace_back(path.front());

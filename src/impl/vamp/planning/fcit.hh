@@ -356,9 +356,9 @@ namespace vamp::planning
                         temp_block[i] = rng_temp.broadcast(i);
                     }
 
-                    const bool sample_valid = (environment.attachments)
-                                                  ? Robot::template fkcc_attach<rake>(environment, temp_block)
-                                                  : Robot::template fkcc<rake>(environment, temp_block);
+                    const bool sample_valid = (environment.attachments) ?
+                                                  Robot::template fkcc_attach<rake>(environment, temp_block) :
+                                                  Robot::template fkcc<rake>(environment, temp_block);
                     if (not sample_valid)
                     {
                         observer.on_sample_rejected();

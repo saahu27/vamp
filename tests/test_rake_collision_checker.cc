@@ -138,12 +138,11 @@ static void test_validate_batch_soa_mask()
         }
         auto [rows, ptrs] = pack_soa(configs);
         const auto mask = Checker::validate_batch_soa_mask(ptrs.data(), configs.size(), blocked);
-        const std::uint64_t expected = (configs.size() >= 64)
-                                           ? ~std::uint64_t{0}
-                                           : ((std::uint64_t{1} << configs.size()) - 1U);
+        const std::uint64_t expected =
+            (configs.size() >= 64) ? ~std::uint64_t{0} : ((std::uint64_t{1} << configs.size()) - 1U);
         assert(mask == expected);
-        std::cout << "test_validate_batch_soa_mask all-free (>" << rake << "): OK mask=0x" << std::hex
-                  << mask << std::dec << "\n";
+        std::cout << "test_validate_batch_soa_mask all-free (>" << rake << "): OK mask=0x" << std::hex << mask
+                  << std::dec << "\n";
     }
 
     // --- all colliding ---
@@ -162,10 +161,10 @@ static void test_validate_batch_soa_mask()
     // --- mixed lanes ---
     {
         std::vector<std::array<float, 3>> configs = {
-            {0.F, 0.F, 1.F},    // collide
-            {3.F, 3.F, 1.F},    // free
-            {0.1F, 0.F, 1.F},   // collide
-            {4.F, -4.F, 1.F},   // free
+            {0.F, 0.F, 1.F},   // collide
+            {3.F, 3.F, 1.F},   // free
+            {0.1F, 0.F, 1.F},  // collide
+            {4.F, -4.F, 1.F},  // free
         };
         // Pad to exactly rake for a full mixed block, then add 2 more for a partial second chunk.
         while (configs.size() < rake)
@@ -178,7 +177,8 @@ static void test_validate_batch_soa_mask()
         auto [rows, ptrs] = pack_soa(configs);
         const auto mask = Checker::validate_batch_soa_mask(ptrs.data(), configs.size(), blocked);
 
-        auto expect_bit = [&](std::size_t i, bool free) {
+        auto expect_bit = [&](std::size_t i, bool free)
+        {
             const bool bit = (mask >> i) & 1U;
             assert(bit == free);
         };
@@ -195,8 +195,7 @@ static void test_validate_batch_soa_mask()
         expect_bit(rake + 1, true);
 
         // Sanity: empty env accepts everything in this batch.
-        const auto free_mask =
-            Checker::validate_batch_soa_mask(ptrs.data(), configs.size(), free_env);
+        const auto free_mask = Checker::validate_batch_soa_mask(ptrs.data(), configs.size(), free_env);
         const std::uint64_t all_free = (std::uint64_t{1} << configs.size()) - 1U;
         if (free_mask != all_free)
         {
@@ -205,8 +204,7 @@ static void test_validate_batch_soa_mask()
             assert(false);
         }
 
-        std::cout << "test_validate_batch_soa_mask mixed: OK mask=0x" << std::hex << mask << std::dec
-                  << "\n";
+        std::cout << "test_validate_batch_soa_mask mixed: OK mask=0x" << std::hex << mask << std::dec << "\n";
     }
 
     // --- empty / null ---

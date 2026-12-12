@@ -60,12 +60,9 @@ namespace vamp::planning
         // Only need to check nodes that are closer than the root of the tree, since connecting to the
         // root will always be valid
         template <typename Observer = NullObserver>
-        inline auto find_nearest(
-            NN *nn,
-            const NNNode &root,
-            const Configuration &c,
-            float cost,
-            Observer &observer) -> std::pair<NNNode, float>
+        inline auto
+        find_nearest(NN *nn, const NNNode &root, const Configuration &c, float cost, Observer &observer)
+            -> std::pair<NNNode, float>
         {
             std::vector<NNNode> near_list;
 
@@ -296,8 +293,8 @@ namespace vamp::planning
                     // through the current tree, must be lesser than our maximum path cost
                     // Therefore, our maximum allowable cost for a connection through the other tree is
                     // max_cost - vertex_cost
-                    const auto other_query = find_nearest(
-                        tree_b, target_vert, new_configuration, max_cost - new_cost, observer);
+                    const auto other_query =
+                        find_nearest(tree_b, target_vert, new_configuration, max_cost - new_cost, observer);
                     const auto other_nearest_node = other_query.first;
                     const float other_nearest_distance = other_query.second;
                     const auto other_nearest_vector = other_nearest_node.array - new_configuration;

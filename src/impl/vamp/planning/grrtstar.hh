@@ -95,7 +95,8 @@ namespace vamp::planning
                     [&start](const auto &a, const auto &b) { return start.distance(a) < start.distance(b); });
                 if (detail::observe_edge_validation(
                         observer,
-                        [&]() {
+                        [&]()
+                        {
                             return validate_motion<Robot, rake, resolution>(
                                 start, *nearest_goal, environment);
                         }))
