@@ -6,6 +6,7 @@
 
 #include <vamp/collision/environment.hh>
 #include <vamp/planning/nn.hh>
+#include <vamp/planning/observer.hh>
 #include <vamp/planning/plan.hh>
 #include <vamp/planning/utils.hh>
 #include <vamp/planning/roadmap.hh>
@@ -69,22 +70,32 @@ namespace vamp::planning
         static constexpr auto dimension = Robot::dimension;
         using RNG = typename vamp::rng::RNG<Robot>;
 
+        template <typename Observer = NullObserver>
         inline static auto solve(
             const Configuration &start,
             const Configuration &goal,
             const collision::Environment<FloatVector<rake>> &environment,
             const RoadmapSettings<NeighborParamsT> &settings,
-            typename RNG::Ptr &rng) noexcept -> PlanningResult<Robot>
+            typename RNG::Ptr &rng,
+            Observer &&observer = Observer{}) noexcept -> PlanningResult<Robot>
         {
-            return solve(start, std::vector<Configuration>{goal}, environment, settings, rng);
+            return solve(
+                start,
+                std::vector<Configuration>{goal},
+                environment,
+                settings,
+                rng,
+                std::forward<Observer>(observer));
         }
 
+        template <typename Observer = NullObserver>
         inline static auto solve(
             const Configuration &start,
             const std::vector<Configuration> &goals,
             const collision::Environment<FloatVector<rake>> &environment,
             const RoadmapSettings<NeighborParamsT> &settings,
-            typename RNG::Ptr &rng) noexcept -> PlanningResult<Robot>
+            typename RNG::Ptr &rng,
+            Observer &&observer = Observer{}) noexcept -> PlanningResult<Robot>
         {
             auto start_time = std::chrono::steady_clock::now();
 
@@ -134,7 +145,8 @@ namespace vamp::planning
             std::vector<QueueEdge> open_set;
 
             // Search until Initial Solution
-            while (nodes.size() < settings.max_samples and iter++ < settings.max_iterations)
+            while (observer.should_continue() and nodes.size() < settings.max_samples and
+                   iter++ < settings.max_iterations)
             {
                 for (auto i = 0U; i < goals.size(); ++i)
                 {
@@ -167,10 +179,12 @@ namespace vamp::planning
                     }
                     // ===========================================
 
+                    observer.on_neighbor_sort_begin(start_node.neighbors.size());
                     pdqsort_branchless(
                         start_node.neighbors.begin(),
                         start_node.neighbors.end(),
                         [](const auto &a, const auto &b) { return a.distance < b.distance; });
+                    observer.on_neighbor_sort_end();
                     start_node.neighbor_iterator = start_node.neighbors.begin();
 
                     open_set.emplace_back(
@@ -182,13 +196,16 @@ namespace vamp::planning
 
                     while (not open_set.empty())
                     {
+                        observer.on_queue_sort_begin(open_set.size());
                         pdqsort_branchless(
                             open_set.begin(),
                             open_set.end(),
                             [](const auto &a, const auto &b) { return a.cost > b.cost; });
+                        observer.on_queue_sort_end();
 
                         const auto current = open_set.back();
                         open_set.pop_back();
+                        observer.on_queue_pop();
 
                         const auto current_index = current.index;
                         auto &current_node = nodes[current_index];
@@ -235,8 +252,10 @@ namespace vamp::planning
                                         if (current_index != current_p)
                                         {
                                             temp_config = state_index(current_p);
-                                            valid = validate_motion<Robot, rake, resolution>(
-                                                temp_config, temp_config_self, environment);
+                                            valid = detail::observe_edge_validation(
+                                                observer,
+                                                validate_motion<Robot, rake, resolution>(
+                                                    temp_config, temp_config_self, environment));
                                         }
 
                                         // If the edge is valid
@@ -297,10 +316,12 @@ namespace vamp::planning
                         // If I added any new neighbours
                         if (added_neighbors)
                         {
+                            observer.on_neighbor_sort_begin(current_node.neighbors.size());
                             pdqsort_branchless(
                                 current_node.neighbors.begin(),
                                 current_node.neighbors.end(),
                                 [](const auto &a, const auto &b) { return a.distance < b.distance; });
+                            observer.on_neighbor_sort_end();
                             current_node.neighbor_iterator = current_node.neighbors.begin();
 
                             open_set.emplace_back(
@@ -319,6 +340,8 @@ namespace vamp::planning
                     break;
                 }
 
+                observer.on_sampling_batch_begin(settings.batch_size);
+                std::size_t accepted = 0;
                 for (auto new_samples = 0U;
                      new_samples < settings.batch_size and nodes.size() < settings.max_samples;)
                 {
@@ -332,8 +355,12 @@ namespace vamp::planning
 
                     if (not Robot::template fkcc<rake>(environment, temp_block))
                     {
+                        observer.on_sample_rejected();
                         continue;
                     }
+
+                    observer.on_sample_accepted();
+                    ++accepted;
 
                     // Insert valid state into graph structures
                     auto *state = state_index(nodes.size());
@@ -346,9 +373,12 @@ namespace vamp::planning
                     roadmap.insert(road_node);
                     new_samples++;
                 }
+                observer.on_sampling_batch_end(accepted);
             }
 
+            observer.on_recovery_begin();
             utils::recover_path<Robot>(parents, state_index, result.path);
+            observer.on_recovery_end();
             result.cost = nodes[1].g;
             result.nanoseconds = vamp::utils::get_elapsed_nanoseconds(start_time);
             result.iterations = iter;

@@ -3,6 +3,7 @@
 #include <map>
 
 #include <vamp/collision/environment.hh>
+#include <vamp/planning/observer.hh>
 #include <vamp/planning/simplify_settings.hh>
 #include <vamp/planning/plan.hh>
 #include <vamp/planning/validate.hh>
@@ -189,16 +190,18 @@ namespace vamp::planning
         return changed;
     }
 
-    template <typename Robot, std::size_t rake, std::size_t resolution>
+    template <typename Robot, std::size_t rake, std::size_t resolution, typename Observer = NullObserver>
     inline auto simplify(
         const Path<Robot> &path,
         const collision::Environment<FloatVector<rake>> &environment,
         const SimplifySettings &settings,
-        const typename vamp::rng::RNG<Robot>::Ptr rng) -> PlanningResult<Robot>
+        const typename vamp::rng::RNG<Robot>::Ptr rng,
+        Observer &&observer = Observer{}) -> PlanningResult<Robot>
     {
         auto start_time = std::chrono::steady_clock::now();
 
         PlanningResult<Robot> result;
+        observer.on_simplification_begin();
 
         const auto bspline = [&result, &environment, settings]()
         { return smooth_bspline<Robot, rake, resolution>(result.path, environment, settings.bspline); };
@@ -226,6 +229,7 @@ namespace vamp::planning
             result.path.emplace_back(path.front());
             result.path.emplace_back(path.back());
             result.nanoseconds = vamp::utils::get_elapsed_nanoseconds(start_time);
+            observer.on_simplification_end();
             return result;
         }
 
@@ -238,7 +242,7 @@ namespace vamp::planning
 
         if (path.size() > 2)
         {
-            for (auto i = 0U; i < settings.max_iterations; ++i)
+            for (auto i = 0U; observer.should_continue() and i < settings.max_iterations; ++i)
             {
                 result.iterations++;
 
@@ -256,6 +260,7 @@ namespace vamp::planning
         }
 
         result.nanoseconds = vamp::utils::get_elapsed_nanoseconds(start_time);
+        observer.on_simplification_end();
         return result;
     }
 }  // namespace vamp::planning

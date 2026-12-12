@@ -60,10 +60,12 @@ add_library(vamp_cpp INTERFACE)
 # Set required C++ standard for the library
 target_compile_features(vamp_cpp INTERFACE cxx_std_17)
 
+# BUILD: src/impl so #include <vamp/...> resolves.
+# INSTALL: include/ (headers land at include/vamp/...) so the same #include form works.
 target_include_directories(vamp_cpp
     INTERFACE
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/impl>
-        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/vamp>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 
 target_link_libraries_system(vamp_cpp
@@ -93,8 +95,13 @@ include(Python)
 
 # Install C++ library components (conditional for Python wheel builds)
 if(VAMP_INSTALL_CPP_LIBRARY)
-  # Install C++ library headers and SIMD library (if available)
-  set(VAMP_INSTALL_TARGETS vamp_cpp)
+  # Install C++ library headers and SIMD library (if available).
+  # Export nigh/pdqsort/cdd with vamp_cpp so find_package(vamp) consumers
+  # (vamprobots, ros_robot_manipulation) resolve INTERFACE link deps.
+  set(VAMP_INSTALL_TARGETS vamp_cpp nigh pdqsort)
+  if(TARGET cdd)
+    list(APPEND VAMP_INSTALL_TARGETS cdd)
+  endif()
   if(TARGET simdxorshift)
     list(APPEND VAMP_INSTALL_TARGETS simdxorshift)
   endif()
@@ -104,6 +111,7 @@ if(VAMP_INSTALL_CPP_LIBRARY)
       LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
       ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
       RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+      INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
   )
 
   # Install headers
@@ -111,6 +119,19 @@ if(VAMP_INSTALL_CPP_LIBRARY)
       DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/vamp
       FILES_MATCHING PATTERN "*.hh"
   )
+
+  # Bundled third-party headers needed by installed consumers.
+  if(DEFINED nigh_SOURCE_DIR)
+    install(DIRECTORY ${nigh_SOURCE_DIR}/src/nigh
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+        FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h" PATTERN "*.hh"
+    )
+  endif()
+  if(DEFINED pdqsort_SOURCE_DIR)
+    install(FILES ${pdqsort_SOURCE_DIR}/pdqsort.h
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+    )
+  endif()
 
   # Generate package configuration files
   configure_package_config_file(

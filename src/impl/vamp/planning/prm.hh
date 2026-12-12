@@ -7,6 +7,7 @@
 #include <utility>
 #include <vamp/collision/environment.hh>
 #include <vamp/planning/nn.hh>
+#include <vamp/planning/observer.hh>
 #include <vamp/planning/plan.hh>
 #include <vamp/planning/utils.hh>
 #include <vamp/planning/roadmap.hh>
@@ -30,22 +31,32 @@ namespace vamp::planning
         static constexpr auto dimension = Robot::dimension;
         using RNG = typename vamp::rng::RNG<Robot>;
 
+        template <typename Observer = NullObserver>
         inline static auto solve(
             const Configuration &start,
             const Configuration &goal,
             const collision::Environment<FloatVector<rake>> &environment,
             const RoadmapSettings<NeighborParamsT> &settings,
-            typename RNG::Ptr rng) noexcept -> PlanningResult<Robot>
+            typename RNG::Ptr rng,
+            Observer &&observer = Observer{}) noexcept -> PlanningResult<Robot>
         {
-            return solve(start, std::vector<Configuration>{goal}, environment, settings, rng);
+            return solve(
+                start,
+                std::vector<Configuration>{goal},
+                environment,
+                settings,
+                rng,
+                std::forward<Observer>(observer));
         }
 
+        template <typename Observer = NullObserver>
         inline static auto solve(
             const Configuration &start,
             const std::vector<Configuration> &goals,
             const collision::Environment<FloatVector<rake>> &environment,
             const RoadmapSettings<NeighborParamsT> &settings,
-            typename RNG::Ptr rng) noexcept -> PlanningResult<Robot>
+            typename RNG::Ptr rng,
+            Observer &&observer = Observer{}) noexcept -> PlanningResult<Robot>
         {
             PlanningResult<Robot> result;
 
@@ -56,7 +67,9 @@ namespace vamp::planning
             // Check if the straight-line solution is valid
             for (const auto &goal : goals)
             {
-                if (validate_motion<Robot, rake, resolution>(start, goal, environment))
+                const bool valid = detail::observe_edge_validation(
+                    observer, validate_motion<Robot, rake, resolution>(start, goal, environment));
+                if (valid)
                 {
                     result.path.emplace_back(start);
                     result.path.emplace_back(goal);
@@ -106,8 +119,10 @@ namespace vamp::planning
 
             const std::size_t goal_max_index = nodes.size();
 
-            while (iter++ < settings.max_iterations and nodes.size() < settings.max_samples)
+            while (observer.should_continue() and iter++ < settings.max_iterations and
+                   nodes.size() < settings.max_samples)
             {
+                observer.on_sampling_batch_begin(1);
                 auto temp = rng->next();
                 // TODO: This is a gross hack to get around the instruction cache issue...I realized
                 // that edge sampling, while valid, wastes too much effort with our current
@@ -121,8 +136,13 @@ namespace vamp::planning
 
                 if (not Robot::template fkcc<rake>(environment, temp_block))
                 {
+                    observer.on_sample_rejected();
+                    observer.on_sampling_batch_end(0);
                     continue;
                 }
+
+                observer.on_sample_accepted();
+                observer.on_sampling_batch_end(1);
 
                 // Insert valid state into graph structures
                 auto *state = state_index(nodes.size());
@@ -133,9 +153,14 @@ namespace vamp::planning
                 const auto k = settings.neighbor_params.max_neighbors(roadmap.size());
                 const auto r = settings.neighbor_params.neighbor_radius(roadmap.size());
                 roadmap.nearest(neighbors, NNFloatArray<dimension>{state}, k, r);
+                observer.on_candidates(neighbors.size());
+                observer.on_candidate_scan_begin(neighbors.size());
                 for (const auto &[neighbor, distance] : neighbors)
                 {
-                    if (validate_motion<Robot, rake, resolution>(neighbor.as_vector(), temp, environment))
+                    const bool edge_valid = detail::observe_edge_validation(
+                        observer,
+                        validate_motion<Robot, rake, resolution>(neighbor.as_vector(), temp, environment));
+                    if (edge_valid)
                     {
                         node.neighbors.emplace_back(
                             typename RoadmapNode::Neighbor{
@@ -144,6 +169,7 @@ namespace vamp::planning
                             typename RoadmapNode::Neighbor{node.index, distance});
                     }
                 }
+                observer.on_candidate_scan_end();
 
                 // Insert valid state into roadmap - after query to prevent returning self as
                 // neighbor
@@ -175,10 +201,12 @@ namespace vamp::planning
                     }
 
                     const auto &goal = goals[i - 1];
+                    observer.on_recovery_begin();
                     auto parents = utils::astar(nodes, start, goal, state_index);
                     // NOTE: If the connected component check is correct, we can assume that a solution
                     // was found by A* when we've reached this point
                     utils::recover_path<Robot>(std::move(parents), state_index, result.path);
+                    observer.on_recovery_end();
                     result.cost = nodes[i].g;
                     result.nanoseconds = vamp::utils::get_elapsed_nanoseconds(start_time);
                     result.iterations = iter;
@@ -195,12 +223,14 @@ namespace vamp::planning
             return result;
         }
 
+        template <typename Observer = NullObserver>
         inline static auto build_roadmap(
             const Configuration &start,
             const Configuration &goal,
             const collision::Environment<FloatVector<rake>> &environment,
             const RoadmapSettings<NeighborParamsT> &settings,
-            typename RNG::Ptr rng) noexcept -> Roadmap<Robot>
+            typename RNG::Ptr rng,
+            Observer &&observer = Observer{}) noexcept -> Roadmap<Robot>
         {
             NN<dimension> roadmap;
 
@@ -233,8 +263,10 @@ namespace vamp::planning
             roadmap.insert(NNNode<dimension>{start_index, {state_index(start_index)}});
             roadmap.insert(NNNode<dimension>{goal_index, {goal_state}});
 
-            while (iter++ < settings.max_iterations and nodes.size() < settings.max_samples)
+            while (observer.should_continue() and iter++ < settings.max_iterations and
+                   nodes.size() < settings.max_samples)
             {
+                observer.on_sampling_batch_begin(1);
                 auto temp = rng->next();
 
                 // TODO: This is a gross hack to get around the instruction cache issue...I realized
@@ -249,8 +281,13 @@ namespace vamp::planning
 
                 if (not Robot::template fkcc<rake>(environment, temp_block))
                 {
+                    observer.on_sample_rejected();
+                    observer.on_sampling_batch_end(0);
                     continue;
                 }
+
+                observer.on_sample_accepted();
+                observer.on_sampling_batch_end(1);
 
                 // Insert valid state into graph structures
                 auto *state = state_index(nodes.size());
@@ -261,9 +298,14 @@ namespace vamp::planning
                 const auto k = settings.neighbor_params.max_neighbors(roadmap.size());
                 const auto r = settings.neighbor_params.neighbor_radius(roadmap.size());
                 roadmap.nearest(neighbors, NNFloatArray<dimension>{state}, k, r);
+                observer.on_candidates(neighbors.size());
+                observer.on_candidate_scan_begin(neighbors.size());
                 for (const auto &[neighbor, distance] : neighbors)
                 {
-                    if (validate_motion<Robot, rake, resolution>(neighbor.as_vector(), temp, environment))
+                    const bool edge_valid = detail::observe_edge_validation(
+                        observer,
+                        validate_motion<Robot, rake, resolution>(neighbor.as_vector(), temp, environment));
+                    if (edge_valid)
                     {
                         node.neighbors.emplace_back(
                             typename RoadmapNode::Neighbor{
@@ -272,6 +314,7 @@ namespace vamp::planning
                             typename RoadmapNode::Neighbor{node.index, distance});
                     }
                 }
+                observer.on_candidate_scan_end();
 
                 // Insert valid state into roadmap - after query to prevent returning self as
                 // neighbor
