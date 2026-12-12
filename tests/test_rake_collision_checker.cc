@@ -1,10 +1,15 @@
 #include <array>
-#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
 #include <tuple>
 #include <vector>
+
+// Keep assert() active even under Release/NDEBUG so these oracle tests fail loudly.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include <cassert>
 
 #include <vamp/collision/collision_checker.hh>
 #include <vamp/collision/environment.hh>

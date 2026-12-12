@@ -29,7 +29,7 @@ namespace vamp::planning
     {
         using Configuration = typename Robot::Configuration;
         static constexpr auto dimension = Robot::dimension;
-        using RNG = typename vamp::rng::RNG<Robot::dimension>;
+        using RNG = typename vamp::rng::RNG<Robot>;
 
         template <typename Observer = NullObserver>
         inline static auto solve(
@@ -38,7 +38,7 @@ namespace vamp::planning
             const collision::Environment<FloatVector<rake>> &environment,
             const RoadmapSettings<NeighborParamsT> &settings,
             typename RNG::Ptr rng,
-            Observer &&observer = Observer{}) noexcept -> PlanningResult<dimension>
+            Observer &&observer = Observer{}) noexcept -> PlanningResult<Robot>
         {
             return solve(
                 start,
@@ -56,9 +56,9 @@ namespace vamp::planning
             const collision::Environment<FloatVector<rake>> &environment,
             const RoadmapSettings<NeighborParamsT> &settings,
             typename RNG::Ptr rng,
-            Observer &&observer = Observer{}) noexcept -> PlanningResult<dimension>
+            Observer &&observer = Observer{}) noexcept -> PlanningResult<Robot>
         {
-            PlanningResult<dimension> result;
+            PlanningResult<Robot> result;
 
             NN<dimension> roadmap;
 
@@ -109,7 +109,7 @@ namespace vamp::planning
 
             for (const auto &goal : goals)
             {
-                std::size_t index = nodes.size();
+                uint32_t index = nodes.size();
                 auto *goal_state = state_index(index);
                 goal.to_array(goal_state);
                 nodes.emplace_back(index, index);
@@ -124,7 +124,6 @@ namespace vamp::planning
             {
                 observer.on_sampling_batch_begin(1);
                 auto temp = rng->next();
-                Robot::scale_configuration(temp);
                 // TODO: This is a gross hack to get around the instruction cache issue...I realized
                 // that edge sampling, while valid, wastes too much effort with our current
                 // validation API
@@ -163,8 +162,9 @@ namespace vamp::planning
                         validate_motion<Robot, rake, resolution>(neighbor.as_vector(), temp, environment));
                     if (edge_valid)
                     {
-                        node.neighbors.emplace_back(typename RoadmapNode::Neighbor{
-                            static_cast<unsigned int>(neighbor.index), distance});
+                        node.neighbors.emplace_back(
+                            typename RoadmapNode::Neighbor{
+                                static_cast<unsigned int>(neighbor.index), distance});
                         nodes[neighbor.index].neighbors.emplace_back(
                             typename RoadmapNode::Neighbor{node.index, distance});
                     }
@@ -205,7 +205,7 @@ namespace vamp::planning
                     auto parents = utils::astar(nodes, start, goal, state_index);
                     // NOTE: If the connected component check is correct, we can assume that a solution
                     // was found by A* when we've reached this point
-                    utils::recover_path<Configuration>(std::move(parents), state_index, result.path);
+                    utils::recover_path<Robot>(std::move(parents), state_index, result.path);
                     observer.on_recovery_end();
                     result.cost = nodes[i].g;
                     result.nanoseconds = vamp::utils::get_elapsed_nanoseconds(start_time);
@@ -230,7 +230,7 @@ namespace vamp::planning
             const collision::Environment<FloatVector<rake>> &environment,
             const RoadmapSettings<NeighborParamsT> &settings,
             typename RNG::Ptr rng,
-            Observer &&observer = Observer{}) noexcept -> Roadmap<dimension>
+            Observer &&observer = Observer{}) noexcept -> Roadmap<Robot>
         {
             NN<dimension> roadmap;
 
@@ -268,7 +268,6 @@ namespace vamp::planning
             {
                 observer.on_sampling_batch_begin(1);
                 auto temp = rng->next();
-                Robot::scale_configuration(temp);
 
                 // TODO: This is a gross hack to get around the instruction cache issue...I realized
                 // that edge sampling, while valid, wastes too much effort with our current
@@ -308,8 +307,9 @@ namespace vamp::planning
                         validate_motion<Robot, rake, resolution>(neighbor.as_vector(), temp, environment));
                     if (edge_valid)
                     {
-                        node.neighbors.emplace_back(typename RoadmapNode::Neighbor{
-                            static_cast<unsigned int>(neighbor.index), distance});
+                        node.neighbors.emplace_back(
+                            typename RoadmapNode::Neighbor{
+                                static_cast<unsigned int>(neighbor.index), distance});
                         nodes[neighbor.index].neighbors.emplace_back(
                             typename RoadmapNode::Neighbor{node.index, distance});
                     }
@@ -321,7 +321,7 @@ namespace vamp::planning
                 roadmap.insert(NNNode<dimension>{node.index, {state}});
             }
 
-            Roadmap<dimension> result;
+            Roadmap<Robot> result;
             result.vertices.reserve(nodes.size());
 
             for (const auto &node : nodes)

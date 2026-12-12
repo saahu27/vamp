@@ -90,9 +90,7 @@ def main(
         from vamp import pybullet_interface as vpb
 
         robot_dir = Path(__file__).parent.parent / 'resources' / 'panda'
-        sim = vpb.PyBulletSimulator(
-            str(robot_dir / f"panda_spherized.urdf"), vamp.ROBOT_JOINTS['panda'], True
-            )
+        sim = vpb.PyBulletSimulator(str(robot_dir / f"panda_spherized.urdf"), vamp_module.joint_names(), True)
 
         e = vamp.Environment()
         for sphere in problem:
@@ -102,7 +100,7 @@ def main(
         result = planner_func(a, b, e, plan_settings, sampler)
         simple = vamp_module.simplify(result.path, e, simp_settings, sampler)
 
-        simple.path.interpolate(vamp.panda.resolution())
+        simple.path.interpolate_to_resolution(vamp.panda.resolution())
 
         sim.animate(simple.path)
 

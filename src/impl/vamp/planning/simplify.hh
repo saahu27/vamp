@@ -14,7 +14,7 @@ namespace vamp::planning
 {
     template <typename Robot, std::size_t rake, std::size_t resolution>
     inline static auto smooth_bspline(
-        Path<Robot::dimension> &path,
+        Path<Robot> &path,
         const collision::Environment<FloatVector<rake>> &environment,
         const BSplineSettings &settings) -> bool
     {
@@ -55,10 +55,10 @@ namespace vamp::planning
 
     template <typename Robot, std::size_t rake, std::size_t resolution>
     inline static auto reduce_path_vertices(
-        Path<Robot::dimension> &path,
+        Path<Robot> &path,
         const collision::Environment<FloatVector<rake>> &environment,
         const ReduceSettings &settings,
-        const typename vamp::rng::RNG<Robot::dimension>::Ptr rng) -> bool
+        const typename vamp::rng::RNG<Robot>::Ptr rng) -> bool
     {
         if (path.size() < 3)
         {
@@ -115,7 +115,7 @@ namespace vamp::planning
 
     template <typename Robot, std::size_t rake, std::size_t resolution>
     inline static auto shortcut_path(
-        Path<Robot::dimension> &path,
+        Path<Robot> &path,
         const collision::Environment<FloatVector<rake>> &environment,
         const ShortcutSettings & /*settings*/) -> bool
     {
@@ -143,10 +143,10 @@ namespace vamp::planning
 
     template <typename Robot, std::size_t rake, std::size_t resolution>
     inline static auto perturb_path(
-        Path<Robot::dimension> &path,
+        Path<Robot> &path,
         const collision::Environment<FloatVector<rake>> &environment,
         const PerturbSettings &settings,
-        const typename vamp::rng::RNG<Robot::dimension>::Ptr rng) -> bool
+        const typename vamp::rng::RNG<Robot>::Ptr rng) -> bool
     {
         if (path.size() < 3)
         {
@@ -192,15 +192,15 @@ namespace vamp::planning
 
     template <typename Robot, std::size_t rake, std::size_t resolution, typename Observer = NullObserver>
     inline auto simplify(
-        const Path<Robot::dimension> &path,
+        const Path<Robot> &path,
         const collision::Environment<FloatVector<rake>> &environment,
         const SimplifySettings &settings,
-        const typename vamp::rng::RNG<Robot::dimension>::Ptr rng,
-        Observer &&observer = Observer{}) -> PlanningResult<Robot::dimension>
+        const typename vamp::rng::RNG<Robot>::Ptr rng,
+        Observer &&observer = Observer{}) -> PlanningResult<Robot>
     {
         auto start_time = std::chrono::steady_clock::now();
 
-        PlanningResult<Robot::dimension> result;
+        PlanningResult<Robot> result;
         observer.on_simplification_begin();
 
         const auto bspline = [&result, &environment, settings]()
@@ -237,7 +237,7 @@ namespace vamp::planning
 
         if (settings.interpolate)
         {
-            result.path.interpolate(settings.interpolate);
+            result.path.interpolate_to_n_states(settings.interpolate);
         }
 
         if (path.size() > 2)

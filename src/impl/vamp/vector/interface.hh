@@ -4,13 +4,13 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
-#include <functional>
 #include <iostream>
 #include <ostream>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
+#include <vamp/constants.hh>
 #include <vamp/vector/utils.hh>
 
 namespace vamp
@@ -18,7 +18,7 @@ namespace vamp
     template <typename S>
     inline constexpr void print_vector(std::ostream &out, typename S::VectorT vec) noexcept
     {
-        for (auto i = 0; i < S::VectorWidth - 1; ++i)
+        for (auto i = 0ul; i < S::VectorWidth - 1; ++i)
         {
             out << S::extract(vec, i) << ", ";
         }
@@ -393,6 +393,23 @@ namespace vamp
             return D(apply<S::template max<0>>(d()->data, broadcast_scalar(other)));
         }
 
+        template <typename T, typename allow_types<D>::template check<T> = true>
+        inline constexpr auto min(T o) const noexcept -> D
+        {
+            return min(o.data);
+        }
+
+        template <typename T, typename allow_types<DataT, typename S::VectorT>::template check<T> = true>
+        inline constexpr auto min(T other) const noexcept -> D
+        {
+            return D(apply<S::template min<0>>(d()->data, other));
+        }
+
+        inline constexpr auto min(typename S::ScalarT other) const noexcept -> D
+        {
+            return D(apply<S::template min<0>>(d()->data, broadcast_scalar(other)));
+        }
+
         inline constexpr auto hsum() const noexcept -> typename S::ScalarT
         {
             return S::hsum(unpack::sum_(d()->data));
@@ -423,24 +440,24 @@ namespace vamp
             return *d() + (other - *d()) * alpha;
         }
 
+        inline constexpr auto log() const noexcept -> D
+        {
+            return D(apply<S::template log<0>>(d()->data));
+        }
+
+        inline constexpr auto remove_corrupted() const noexcept -> D
+        {
+            auto mask = sub(*d());
+            return blend(zero_vector(), mask);
+        }
+
         template <
             typename ScalarT = typename S::ScalarT,
             typename =
                 std::enable_if_t<std::is_same_v<ScalarT, float> or std::is_same_v<ScalarT, double>, bool>>
         inline constexpr auto sin() const noexcept -> D
         {
-            const auto v_sq = *d() * abs();
-            const auto s_vsq = static_cast<typename S::ScalarT>(-0.478637850138) * v_sq;
-            const auto s_v = static_cast<typename S::ScalarT>(1.503684069359) * *d();
-            const auto p = s_vsq + s_v;
-            const auto abs_p = p.abs();
-            const auto p_2 = p * abs_p;
-            const auto p_3 = p_2 * abs_p;
-            const auto d_3 = static_cast<typename S::ScalarT>(0.011596870476) * p_3;
-            const auto d_2 = static_cast<typename S::ScalarT>(0.140024078368) * p_2;
-            const auto d_1 = static_cast<typename S::ScalarT>(0.665200679751) * p;
-
-            return d_3 + d_2 + d_1;
+            return D(apply<S::template sin<0>>(d()->data));
         }
 
         template <
@@ -454,6 +471,39 @@ namespace vamp
             const auto vsq_sq = v_sq - ((v_sq >= static_cast<typename S::ScalarT>(PI)) &
                                         static_cast<typename S::ScalarT>(2 * PI));
             return vsq_sq.sin();
+        }
+
+        inline constexpr auto asin() const noexcept -> D
+        {
+            return D(apply<S::template asin<0>>(d()->data));
+        }
+
+        template <
+            typename ScalarT = typename S::ScalarT,
+            typename =
+                std::enable_if_t<std::is_same_v<ScalarT, float> or std::is_same_v<ScalarT, double>, bool>>
+        inline constexpr auto acos() const noexcept -> D
+        {
+            return D(apply<S::template acos<0>>(d()->data));
+        }
+
+        template <
+            typename ScalarT = typename S::ScalarT,
+            typename =
+                std::enable_if_t<std::is_same_v<ScalarT, float> or std::is_same_v<ScalarT, double>, bool>>
+        inline constexpr auto atan() const noexcept -> D
+        {
+            return D(apply<S::template atan<0>>(d()->data));
+        }
+
+        // write atan2 interface here
+        template <
+            typename ScalarT = typename S::ScalarT,
+            typename =
+                std::enable_if_t<std::is_same_v<ScalarT, float> or std::is_same_v<ScalarT, double>, bool>>
+        inline constexpr auto atan2(D other) const noexcept -> D
+        {
+            return D(apply<S::template atan2<0>>(d()->data, other.data));
         }
 
         template <typename OtherT, typename BoundsT>
@@ -689,8 +739,9 @@ namespace vamp
             const MaskT &mask,
             const D &alternative) noexcept -> D
         {
-            return D(apply_indexed<S::template gather_select<void>>(
-                idxs.data, mask.template to<D>().data, alternative.data, base));
+            return D(
+                apply_indexed<S::template gather_select<void>>(
+                    idxs.data, mask.template to<D>().data, alternative.data, base));
         }
 
     protected:
@@ -834,7 +885,7 @@ namespace vamp
             }
             else
             {
-                Interface::pack<false>(scalar_data);
+                Interface::template pack<false>(scalar_data);
             }
         }
 
@@ -853,7 +904,12 @@ namespace vamp
 
                     num_scalars + (S::VectorWidth - (num_scalars % S::VectorWidth))>
                     rounded_size_buffer{0};
-                std::copy(scalar_data.begin(), scalar_data.end(), rounded_size_buffer.begin());
+
+                for (auto i = 0U; i < scalar_data.size(); ++i)
+                {
+                    rounded_size_buffer[i] = scalar_data[i];
+                }
+
                 Interface::pack(rounded_size_buffer.data());
             }
             else
@@ -916,6 +972,13 @@ namespace vamp
         {
         }
 
+        // TODO: Make sure we always want filling behavior here
+        template <typename DT = typename S::ScalarT, typename = std::enable_if_t<not std::is_same_v<DT, int>>>
+        explicit constexpr Vector(int scalar_data) noexcept
+          : Vector(Interface::fill(typename S::ScalarT(scalar_data)))
+        {
+        }
+
         [[nodiscard]] inline constexpr auto row(std::size_t idx) const noexcept -> RowT
         {
             return RowT(*reinterpret_cast<const std::array<typename S::VectorT, num_vectors_per_row> *>(
@@ -926,6 +989,13 @@ namespace vamp
         {
             return *reinterpret_cast<RowT *>(
                 reinterpret_cast<std::array<typename S::VectorT, num_vectors_per_row> *>(data.data() + idx));
+        }
+
+        [[nodiscard]] inline constexpr auto element(std::size_t idx) const noexcept -> typename S::ScalarT
+        {
+            std::size_t row_idx = idx / num_scalars_per_row;
+            std::size_t col_idx = idx % num_scalars_per_row;
+            return S::extract(data[row_idx], col_idx);
         }
 
         inline constexpr auto operator[](std::size_t idx) const noexcept -> RowT
@@ -1012,7 +1082,7 @@ namespace vamp
     {
         o << "[";
 
-        for (auto i = 0; i < v.data.size() - 1; ++i)
+        for (auto i = 0ul; i < v.data.size() - 1; ++i)
         {
             o << " [";
             print_vector<typename VectorIT::S>(o, v.data[i]);

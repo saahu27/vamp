@@ -6,12 +6,12 @@ option(VAMP_FORCE_CLANG "Force the use of Clang." OFF)
 
 option(VAMP_BUILD_PYTHON_BINDINGS "Build VAMP Python bindings" ON)
 option(VAMP_INSTALL_CPP_LIBRARY "Install VAMP C++ library (disable for Python wheel builds)" ON)
-option(VAMP_BUILD_TESTS "Build VAMP C++ unit tests" ON)
 
 option(VAMP_BUILD_CPP_DEMO "Build VAMP C++ Demo Scripts" OFF)
 option(VAMP_BUILD_OMPL_DEMO "Build VAMP C++ OMPL Integration Demo Scripts" OFF)
 option(VAMP_OMPL_PATH "Search Path for OMPL Installation - Only Needed for Demo Script" "")
-option(VAMP_BUILD_SDF_POINTCLOUD "Build SDF to Point Cloud Converter" OFF)
+option(VAMP_BUILD_WASM "Build VAMP WebAssembly module" OFF)
+option(VAMP_BUILD_TESTS "Build VAMP C++ unit tests (Catch2)" OFF)
 
 if(VAMP_FORCE_CLANG)
   find_program(CLANG "clang")
@@ -47,46 +47,61 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+include(macros)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 include(CompilerSettings)
 include(FetchInitCPM)
 include(Dependencies)
 
-# ---------------------------------------------------------------------------
-# VAMP C++ header library
-# ---------------------------------------------------------------------------
+# Create VAMP C++ library
 add_library(vamp_cpp INTERFACE)
+
+# Set required C++ standard for the library
 target_compile_features(vamp_cpp INTERFACE cxx_std_17)
 
+# BUILD: src/impl so #include <vamp/...> resolves.
+# INSTALL: include/ (headers land at include/vamp/...) so the same #include form works.
 target_include_directories(vamp_cpp
     INTERFACE
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/impl>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 
-target_link_libraries(vamp_cpp
+target_link_libraries_system(vamp_cpp
     INTERFACE
-        Eigen3::Eigen
-        nigh
-        pdqsort
+    Eigen3::Eigen
+    nigh
+    pdqsort
+    cdd
 )
 
+# Link SIMDxorshift if available
 if(TARGET simdxorshift)
   target_link_libraries(vamp_cpp INTERFACE simdxorshift)
 endif()
 
+# Set library properties
 set_target_properties(vamp_cpp PROPERTIES
     VERSION ${PROJECT_VERSION}
     SOVERSION ${PROJECT_VERSION_MAJOR}
 )
 
-# Canonical in-tree alias. After install, vampConfig.cmake creates the same
-# alias from the exported vamp::vamp_cpp target.
+# Create alias target for modern CMake usage
 add_library(vamp::vamp ALIAS vamp_cpp)
 
+# Build Python bindings
+include(Python)
+
+# Install C++ library components (conditional for Python wheel builds)
 if(VAMP_INSTALL_CPP_LIBRARY)
+  # Install C++ library headers and SIMD library (if available).
+  # Export nigh/pdqsort/cdd with vamp_cpp so find_package(vamp) consumers
+  # (vamprobots, ros_robot_manipulation) resolve INTERFACE link deps.
   set(VAMP_INSTALL_TARGETS vamp_cpp nigh pdqsort)
+  if(TARGET cdd)
+    list(APPEND VAMP_INSTALL_TARGETS cdd)
+  endif()
   if(TARGET simdxorshift)
     list(APPEND VAMP_INSTALL_TARGETS simdxorshift)
   endif()
@@ -99,6 +114,7 @@ if(VAMP_INSTALL_CPP_LIBRARY)
       INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
   )
 
+  # Install headers
   install(DIRECTORY src/impl/vamp/
       DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/vamp
       FILES_MATCHING PATTERN "*.hh"
@@ -117,6 +133,7 @@ if(VAMP_INSTALL_CPP_LIBRARY)
     )
   endif()
 
+  # Generate package configuration files
   configure_package_config_file(
       "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vampConfig.cmake.in"
       "${CMAKE_CURRENT_BINARY_DIR}/vampConfig.cmake"
@@ -129,12 +146,14 @@ if(VAMP_INSTALL_CPP_LIBRARY)
       COMPATIBILITY SameMajorVersion
   )
 
+  # Install package configuration files
   install(FILES
       "${CMAKE_CURRENT_BINARY_DIR}/vampConfig.cmake"
       "${CMAKE_CURRENT_BINARY_DIR}/vampConfigVersion.cmake"
       DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/cmake/vamp
   )
 
+  # Export targets
   install(EXPORT vamp_cppTargets
       FILE vamp_cppTargets.cmake
       NAMESPACE vamp::
@@ -142,169 +161,72 @@ if(VAMP_INSTALL_CPP_LIBRARY)
   )
 endif()
 
-# ---------------------------------------------------------------------------
-# Python bindings (optional)
-# ---------------------------------------------------------------------------
-if(VAMP_BUILD_PYTHON_BINDINGS)
-  find_package(Python 3.8
-    REQUIRED COMPONENTS Interpreter Development.Module
-    OPTIONAL_COMPONENTS Development.SABIModule)
-
-  CPMAddPackage("gh:wjakob/nanobind#358d452c314dbe8c07026d984ad8d5aa860f26fb")
-
-  list(APPEND VAMP_EXT_SOURCES
-    src/impl/vamp/bindings/python.cc
-    src/impl/vamp/bindings/environment.cc
-    src/impl/vamp/bindings/settings.cc
-  )
-
-  list(APPEND VAMP_ROBOT_MODULES
-    sphere
-    ur5
-    panda
-    fetch
-    baxter
-  )
-
-  foreach(robot_name IN LISTS VAMP_ROBOT_MODULES)
-    list(APPEND VAMP_EXT_SOURCES "src/impl/vamp/bindings/${robot_name}.cc")
-  endforeach()
-
-  list(APPEND VAMP_EXT_INCLUDES
-    ${NIGH_INCLUDE_DIRS}
-    ${PDQSORT_INCLUDE_DIRS}
-    src/impl
-  )
-
-  nanobind_add_module(_core_ext
-      NB_STATIC
-      STABLE_ABI
-      NOMINSIZE
-      ${VAMP_EXT_SOURCES}
-  )
-
-  target_include_directories(_core_ext
-      SYSTEM PRIVATE
-      ${VAMP_EXT_INCLUDES}
-  )
-
-  target_link_libraries(_core_ext
-      PRIVATE
-      Eigen3::Eigen
-  )
-
-  if($ENV{GITHUB_ACTIONS})
-    set(STUB_PREFIX "")
-  else()
-    set(STUB_PREFIX "${CMAKE_BINARY_DIR}/stubs/")
-  endif()
-
-  nanobind_add_stub(
-    vamp_stub
-    MODULE _core_ext
-    OUTPUT "${STUB_PREFIX}__init__.pyi"
-    PYTHON_PATH $<TARGET_FILE_DIR:_core_ext>
-    DEPENDS _core_ext
-    VERBOSE
-  )
-
-  foreach(robot_name IN LISTS VAMP_ROBOT_MODULES)
-    nanobind_add_stub(
-      "vamp_${robot_name}_stub"
-      MODULE "_core_ext.${robot_name}"
-      OUTPUT "${STUB_PREFIX}${robot_name}.pyi"
-      PYTHON_PATH $<TARGET_FILE_DIR:_core_ext>
-      DEPENDS _core_ext
-      VERBOSE
-    )
-  endforeach()
-
-  install(
-    TARGETS _core_ext
-    LIBRARY
-    DESTINATION vamp/_core
-  )
-
-  install(
-    FILES "${STUB_PREFIX}__init__.pyi"
-    DESTINATION "${CMAKE_SOURCE_DIR}/src/vamp/_core"
-  )
-
-  foreach(robot_name IN LISTS VAMP_ROBOT_MODULES)
-    install(
-      FILES "${STUB_PREFIX}${robot_name}.pyi"
-      DESTINATION "${CMAKE_SOURCE_DIR}/src/vamp/_core"
-    )
-  endforeach()
-endif()
-
-# ---------------------------------------------------------------------------
-# C++ demos (optional)
-# ---------------------------------------------------------------------------
+# C++ demos
 if(VAMP_BUILD_CPP_DEMO)
   add_executable(vamp_rrtc_example scripts/cpp/rrtc_example.cc)
-  target_link_libraries(vamp_rrtc_example PRIVATE vamp::vamp)
+  target_link_libraries(vamp_rrtc_example PRIVATE vamp_cpp)
+  
+  # Disable strict warnings for demos to maintain compatibility
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(vamp_rrtc_example PRIVATE -Wno-c++11-narrowing -Wno-sign-compare)
+  endif()
 endif()
 
+# OMPL integration demo
 if(VAMP_BUILD_OMPL_DEMO)
-  find_package(ompl QUIET PATHS ${VAMP_OMPL_PATH} /usr/local/share/ompl/cmake)
-  find_package(PCL QUIET)
-  find_package(sdformat13 QUIET)
-  find_package(assimp QUIET)
-  find_package(ignition-math6 QUIET)
-  find_package(SQLite3 QUIET)
-  find_package(VTK QUIET)
+  find_package(ompl QUIET PATHS ${VAMP_OMPL_PATH})
 
   if(ompl_FOUND)
-    message(STATUS "OMPL found at ${OMPL_DIR}")
-    include_directories(${OMPL_INCLUDE_DIRS})
-    link_directories(${OMPL_LIBRARY_DIRS})
-
     add_executable(vamp_ompl_integration scripts/cpp/ompl_integration.cc)
-    target_link_libraries(vamp_ompl_integration PRIVATE ${OMPL_LIBRARIES} vamp::vamp)
-    target_include_directories(vamp_ompl_integration SYSTEM PRIVATE ${OMPL_INCLUDE_DIRS})
-
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/cpp/ompl_planners.cpp"
-       AND PCL_FOUND AND sdformat13_FOUND AND assimp_FOUND AND ignition-math6_FOUND)
-      if(VTK_FOUND)
-        include(${VTK_USE_FILE})
-      endif()
-
-      add_executable(vamp_ompl_integration_planners scripts/cpp/ompl_planners.cpp)
-      target_link_libraries(vamp_ompl_integration_planners PRIVATE
-          ${OMPL_LIBRARIES}
-          ${PCL_LIBRARIES}
-          ${SDFormat_LIBRARIES}
-          ${ASSIMP_LIBRARIES}
-          Eigen3::Eigen
-          ignition-math6::ignition-math6
-          vamp::vamp)
-      if(TARGET SQLite::SQLite3)
-        target_link_libraries(vamp_ompl_integration_planners PRIVATE SQLite::SQLite3)
-      endif()
-      if(VTK_FOUND)
-        target_link_libraries(vamp_ompl_integration_planners PRIVATE ${VTK_LIBRARIES})
-      endif()
-      target_include_directories(vamp_ompl_integration_planners SYSTEM PRIVATE
-          ${OMPL_INCLUDE_DIRS} ${PCL_INCLUDE_DIRS} ${SDFormat_INCLUDE_DIRS})
+    target_link_libraries(vamp_ompl_integration PRIVATE ompl::ompl vamp_cpp)
+    
+    # Disable strict warnings for demos to maintain compatibility
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+      target_compile_options(vamp_ompl_integration PRIVATE -Wno-c++11-narrowing -Wno-sign-compare)
     endif()
   else()
     message(WARNING "OMPL not found! Cannot build OMPL demo.")
   endif()
 endif()
 
-# ---------------------------------------------------------------------------
-# Unit tests
-# ---------------------------------------------------------------------------
+# C++ unit tests
 if(VAMP_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)
 endif()
 
+# WebAssembly build
+if(VAMP_BUILD_WASM)
+  include(EmscriptenBuild)
+
+  if(NOT VAMP_WASM_ROBOT_MODULES)
+    set(VAMP_WASM_ROBOT_MODULES panda fetch ur5)
+    set(VAMP_WASM_ROBOT_STRUCTS Panda Fetch UR5)
+  endif()
+
+  foreach(robot_name ROBOT_STRUCT IN ZIP_LISTS VAMP_WASM_ROBOT_MODULES VAMP_WASM_ROBOT_STRUCTS)
+    configure_file(
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/impl/vamp/bindings/wasm/bindings.cc.in
+      ${CMAKE_CURRENT_BINARY_DIR}/wasm/${robot_name}_wasm_bindings.cc
+      @ONLY
+    )
+
+    vamp_create_wasm_module(${robot_name}_wasm
+      ${CMAKE_CURRENT_BINARY_DIR}/wasm/${robot_name}_wasm_bindings.cc
+    )
+
+    target_include_directories(${robot_name}_wasm PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/impl
+    )
+  endforeach()
+endif()
+
+# Print build configuration
 message(STATUS "VAMP build configuration:")
 message(STATUS "  - C++ library: ON")
 message(STATUS "  - Install C++ library: ${VAMP_INSTALL_CPP_LIBRARY}")
 message(STATUS "  - Python bindings: ${VAMP_BUILD_PYTHON_BINDINGS}")
-message(STATUS "  - C++ tests: ${VAMP_BUILD_TESTS}")
 message(STATUS "  - C++ demos: ${VAMP_BUILD_CPP_DEMO}")
 message(STATUS "  - OMPL demos: ${VAMP_BUILD_OMPL_DEMO}")
+message(STATUS "  - WASM module: ${VAMP_BUILD_WASM}")
+message(STATUS "  - C++ unit tests: ${VAMP_BUILD_TESTS}")

@@ -1,8 +1,13 @@
 #include <array>
-#include <cassert>
 #include <cstddef>
 #include <iostream>
 #include <memory>
+
+// Keep assert() active even under Release/NDEBUG so these oracle tests fail loudly.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include <cassert>
 
 #include <vamp/collision/environment.hh>
 #include <vamp/collision/factory.hh>
@@ -155,8 +160,8 @@ static auto make_blocked_env() -> EnvironmentVector
 static void test_null_observer_default_unchanged()
 {
     auto env = make_empty_env();
-    auto rng_a = std::make_shared<vamp::rng::Halton<Robot::dimension>>();
-    auto rng_b = std::make_shared<vamp::rng::Halton<Robot::dimension>>();
+    auto rng_a = std::make_shared<vamp::rng::Halton<Robot>>();
+    auto rng_b = std::make_shared<vamp::rng::Halton<Robot>>();
 
     Robot::Configuration start(std::array<float, 3>{0.F, 0.F, 1.F});
     Robot::Configuration goal(std::array<float, 3>{1.F, 1.F, 1.F});
@@ -184,7 +189,7 @@ static void test_null_observer_default_unchanged()
 static void test_custom_observer_callbacks_and_stop()
 {
     auto env = make_blocked_env();
-    auto rng = std::make_shared<vamp::rng::Halton<Robot::dimension>>();
+    auto rng = std::make_shared<vamp::rng::Halton<Robot>>();
 
     // Start/goal far apart with an obstacle in between — needs iteration work.
     Robot::Configuration start(std::array<float, 3>{-3.F, -3.F, 1.F});
@@ -217,7 +222,7 @@ static void test_custom_observer_callbacks_and_stop()
 static void test_immediate_stop()
 {
     auto env = make_empty_env();
-    auto rng = std::make_shared<vamp::rng::Halton<Robot::dimension>>();
+    auto rng = std::make_shared<vamp::rng::Halton<Robot>>();
 
     // Force the planner past the trivial straight-line by using colliding start? 
     // Instead place start==goal-distant with empty env: straight line succeeds at iter 0
