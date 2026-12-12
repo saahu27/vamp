@@ -4,6 +4,7 @@
 
 #include <vamp/collision/environment.hh>
 #include <vamp/planning/nn.hh>
+#include <vamp/planning/observer.hh>
 #include <vamp/planning/plan.hh>
 #include <vamp/planning/validate.hh>
 #include <vamp/planning/rrtc_settings.hh>
@@ -20,22 +21,32 @@ namespace vamp::planning
         static constexpr auto dimension = Robot::dimension;
         using RNG = typename vamp::rng::RNG<Robot::dimension>;
 
+        template <typename Observer = NullObserver>
         inline static auto solve(
             const Configuration &start,
             const Configuration &goal,
             const collision::Environment<FloatVector<rake>> &environment,
             const RRTCSettings &settings,
-            typename RNG::Ptr rng) noexcept -> PlanningResult<dimension>
+            typename RNG::Ptr rng,
+            Observer &&observer = Observer{}) noexcept -> PlanningResult<dimension>
         {
-            return solve(start, std::vector<Configuration>{goal}, environment, settings, rng);
+            return solve(
+                start,
+                std::vector<Configuration>{goal},
+                environment,
+                settings,
+                rng,
+                std::forward<Observer>(observer));
         }
 
+        template <typename Observer = NullObserver>
         inline static auto solve(
             const Configuration &start,
             const std::vector<Configuration> &goals,
             const collision::Environment<FloatVector<rake>> &environment,
             const RRTCSettings &settings,
-            typename RNG::Ptr rng) noexcept -> PlanningResult<dimension>
+            typename RNG::Ptr rng,
+            Observer &&observer = Observer{}) noexcept -> PlanningResult<dimension>
         {
             PlanningResult<dimension> result;
 
@@ -43,7 +54,6 @@ namespace vamp::planning
             NN<dimension> goal_tree;
 
             constexpr const std::size_t start_index = 0;
-            constexpr const std::size_t goal_index = 1;
 
             auto buffer = std::unique_ptr<float, decltype(&free)>(
                 vamp::utils::vector_alloc<float, FloatVectorAlignment, FloatVectorWidth>(
@@ -60,7 +70,9 @@ namespace vamp::planning
 
             for (const auto &goal : goals)
             {
-                if (validate_motion<Robot, rake, resolution>(start, goal, environment))
+                const bool valid = detail::observe_edge_validation(
+                    observer, validate_motion<Robot, rake, resolution>(start, goal, environment));
+                if (valid)
                 {
                     result.path.emplace_back(start);
                     result.path.emplace_back(goal);
@@ -96,7 +108,8 @@ namespace vamp::planning
                 free_index++;
             }
 
-            while (iter++ < settings.max_iterations and free_index < settings.max_samples)
+            while (observer.should_continue() and iter++ < settings.max_iterations and
+                   free_index < settings.max_samples)
             {
                 float asize = tree_a->size();
                 float bsize = tree_b->size();
@@ -108,6 +121,7 @@ namespace vamp::planning
                     tree_a_is_start = not tree_a_is_start;
                 }
 
+                observer.on_sampling_batch_begin(1);
                 auto temp = rng->next();
                 Robot::scale_configuration(temp);
 
@@ -117,6 +131,8 @@ namespace vamp::planning
                 const auto nearest = tree_a->nearest(NNFloatArray<dimension>{temp_array.data()});
                 if (not nearest)
                 {
+                    observer.on_sample_rejected();
+                    observer.on_sampling_batch_end(0);
                     continue;
                 }
 
@@ -125,6 +141,8 @@ namespace vamp::planning
 
                 if (settings.dynamic_domain and nearest_radius < nearest_distance)
                 {
+                    observer.on_sample_rejected();
+                    observer.on_sampling_batch_end(0);
                     continue;
                 }
 
@@ -136,12 +154,19 @@ namespace vamp::planning
                 auto extension_vector =
                     (reach) ? nearest_vector : nearest_vector * (settings.range / nearest_distance);
 
-                if (validate_vector<Robot, rake, resolution>(
+                const bool extension_valid = detail::observe_edge_validation(
+                    observer,
+                    validate_vector<Robot, rake, resolution>(
                         nearest_configuration,
                         extension_vector,
                         (reach) ? nearest_distance : settings.range,
-                        environment))
+                        environment));
+
+                if (extension_valid)
                 {
+                    observer.on_sample_accepted();
+                    observer.on_sampling_batch_end(1);
+
                     float *new_configuration_index = buffer_index(free_index);
                     auto new_configuration = nearest_configuration + extension_vector;
                     new_configuration.to_array(new_configuration_index);
@@ -175,12 +200,17 @@ namespace vamp::planning
 
                     std::size_t i_extension = 0;
                     auto prior = new_configuration;
-                    for (; i_extension < n_extensions and
-                           validate_vector<Robot, rake, resolution>(
-                               prior, increment, increment_length, environment) and
-                           free_index < settings.max_samples;
-                         ++i_extension)
+                    for (; i_extension < n_extensions and free_index < settings.max_samples; ++i_extension)
                     {
+                        const bool step_valid = detail::observe_edge_validation(
+                            observer,
+                            validate_vector<Robot, rake, resolution>(
+                                prior, increment, increment_length, environment));
+                        if (not step_valid)
+                        {
+                            break;
+                        }
+
                         auto next = prior + increment;
                         float *next_index = buffer_index(free_index);
                         next.to_array(next_index);
@@ -195,6 +225,7 @@ namespace vamp::planning
 
                     if (i_extension == n_extensions)  // connected
                     {
+                        observer.on_recovery_begin();
                         auto current = free_index - 1;
                         result.path.emplace_back(buffer_index(current));
                         while (parents[current] != current)
@@ -222,20 +253,27 @@ namespace vamp::planning
                         {
                             std::reverse(result.path.begin(), result.path.end());
                         }
+                        observer.on_recovery_end();
 
                         break;
                     }
                 }
-                else if (settings.dynamic_domain)
+                else
                 {
-                    if (nearest_radius == std::numeric_limits<float>::max())
+                    observer.on_sample_rejected();
+                    observer.on_sampling_batch_end(0);
+
+                    if (settings.dynamic_domain)
                     {
-                        radii[nearest_node.index] = settings.radius;
-                    }
-                    else
-                    {
-                        radii[nearest_node.index] =
-                            std::max(radii[nearest_node.index] * (1.F - settings.alpha), settings.min_radius);
+                        if (nearest_radius == std::numeric_limits<float>::max())
+                        {
+                            radii[nearest_node.index] = settings.radius;
+                        }
+                        else
+                        {
+                            radii[nearest_node.index] = std::max(
+                                radii[nearest_node.index] * (1.F - settings.alpha), settings.min_radius);
+                        }
                     }
                 }
             }
