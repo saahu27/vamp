@@ -122,7 +122,10 @@ jobs:
         -S ${{ github.workspace }}
 
     - name: Build
-      run: cmake --build ${{ steps.strings.outputs.build-output-dir }} --config ${{ matrix.build_type }} --target vamp_tests
+      run: >
+        cmake --build ${{ steps.strings.outputs.build-output-dir }}
+        --config ${{ matrix.build_type }}
+        --target vamp_tests test_observer test_rake_collision_checker
 
     - name: Run tests
       run: ctest --test-dir ${{ steps.strings.outputs.build-output-dir }} --output-on-failure

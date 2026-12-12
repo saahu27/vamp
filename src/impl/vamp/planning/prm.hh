@@ -68,7 +68,8 @@ namespace vamp::planning
             for (const auto &goal : goals)
             {
                 const bool valid = detail::observe_edge_validation(
-                    observer, validate_motion<Robot, rake, resolution>(start, goal, environment));
+                    observer,
+                    [&]() { return validate_motion<Robot, rake, resolution>(start, goal, environment); });
                 if (valid)
                 {
                     result.path.emplace_back(start);
@@ -134,7 +135,10 @@ namespace vamp::planning
                     temp_block[i] = temp.broadcast(i);
                 }
 
-                if (not Robot::template fkcc<rake>(environment, temp_block))
+                const bool sample_valid = (environment.attachments)
+                                              ? Robot::template fkcc_attach<rake>(environment, temp_block)
+                                              : Robot::template fkcc<rake>(environment, temp_block);
+                if (not sample_valid)
                 {
                     observer.on_sample_rejected();
                     observer.on_sampling_batch_end(0);
@@ -152,14 +156,27 @@ namespace vamp::planning
                 // Add valid edges
                 const auto k = settings.neighbor_params.max_neighbors(roadmap.size());
                 const auto r = settings.neighbor_params.neighbor_radius(roadmap.size());
-                roadmap.nearest(neighbors, NNFloatArray<dimension>{state}, k, r);
+                detail::observe_nn_query(
+                    observer,
+                    roadmap.size(),
+                    [&]()
+                    {
+                        roadmap.nearest(neighbors, NNFloatArray<dimension>{state}, k, r);
+                        return neighbors.size();
+                    });
                 observer.on_candidates(neighbors.size());
                 observer.on_candidate_scan_begin(neighbors.size());
-                for (const auto &[neighbor, distance] : neighbors)
+                for (const auto &neighbor_entry : neighbors)
                 {
+                    const auto &neighbor = neighbor_entry.first;
+                    const float distance = neighbor_entry.second;
                     const bool edge_valid = detail::observe_edge_validation(
                         observer,
-                        validate_motion<Robot, rake, resolution>(neighbor.as_vector(), temp, environment));
+                        [&]()
+                        {
+                            return validate_motion<Robot, rake, resolution>(
+                                neighbor.as_vector(), temp, environment);
+                        });
                     if (edge_valid)
                     {
                         node.neighbors.emplace_back(
@@ -279,7 +296,10 @@ namespace vamp::planning
                     temp_block[i] = temp.broadcast(i);
                 }
 
-                if (not Robot::template fkcc<rake>(environment, temp_block))
+                const bool sample_valid = (environment.attachments)
+                                              ? Robot::template fkcc_attach<rake>(environment, temp_block)
+                                              : Robot::template fkcc<rake>(environment, temp_block);
+                if (not sample_valid)
                 {
                     observer.on_sample_rejected();
                     observer.on_sampling_batch_end(0);
@@ -297,14 +317,27 @@ namespace vamp::planning
                 // Add valid edges
                 const auto k = settings.neighbor_params.max_neighbors(roadmap.size());
                 const auto r = settings.neighbor_params.neighbor_radius(roadmap.size());
-                roadmap.nearest(neighbors, NNFloatArray<dimension>{state}, k, r);
+                detail::observe_nn_query(
+                    observer,
+                    roadmap.size(),
+                    [&]()
+                    {
+                        roadmap.nearest(neighbors, NNFloatArray<dimension>{state}, k, r);
+                        return neighbors.size();
+                    });
                 observer.on_candidates(neighbors.size());
                 observer.on_candidate_scan_begin(neighbors.size());
-                for (const auto &[neighbor, distance] : neighbors)
+                for (const auto &neighbor_entry : neighbors)
                 {
+                    const auto &neighbor = neighbor_entry.first;
+                    const float distance = neighbor_entry.second;
                     const bool edge_valid = detail::observe_edge_validation(
                         observer,
-                        validate_motion<Robot, rake, resolution>(neighbor.as_vector(), temp, environment));
+                        [&]()
+                        {
+                            return validate_motion<Robot, rake, resolution>(
+                                neighbor.as_vector(), temp, environment);
+                        });
                     if (edge_valid)
                     {
                         node.neighbors.emplace_back(

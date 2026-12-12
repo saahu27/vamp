@@ -254,8 +254,11 @@ namespace vamp::planning
                                             temp_config = state_index(current_p);
                                             valid = detail::observe_edge_validation(
                                                 observer,
-                                                validate_motion<Robot, rake, resolution>(
-                                                    temp_config, temp_config_self, environment));
+                                                [&]()
+                                                {
+                                                    return validate_motion<Robot, rake, resolution>(
+                                                        temp_config, temp_config_self, environment);
+                                                });
                                         }
 
                                         // If the edge is valid
@@ -353,7 +356,10 @@ namespace vamp::planning
                         temp_block[i] = rng_temp.broadcast(i);
                     }
 
-                    if (not Robot::template fkcc<rake>(environment, temp_block))
+                    const bool sample_valid = (environment.attachments)
+                                                  ? Robot::template fkcc_attach<rake>(environment, temp_block)
+                                                  : Robot::template fkcc<rake>(environment, temp_block);
+                    if (not sample_valid)
                     {
                         observer.on_sample_rejected();
                         continue;
